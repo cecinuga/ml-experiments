@@ -1,3 +1,5 @@
+import numpy as np
+
 def qr(A: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Perform `A = QR` factorization.
     
