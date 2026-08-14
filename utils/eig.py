@@ -42,7 +42,7 @@ def eig(A: np.ndarray, max_iter: int, atol: float) -> tuple[np.ndarray, np.ndarr
 
 
 
-    return eigv, eigenvectors
+    return eigv, None
 
 def eigsym(A: np.ndarray, max_iter: int, atol: float) -> tuple[np.ndarray, np.ndarray]:
     """Compute eigenvalues and eigenvectors for a given symmetric matrix `A`.
