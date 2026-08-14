@@ -1,7 +1,7 @@
 import numpy as np
 from utils.qr import qr
 
-def eig(A: np.ndarray, max_iter: int) -> tuple[np.ndarray, np.ndarray]:
+def eig(A: np.ndarray, max_iter: int, atol: float) -> tuple[np.ndarray, np.ndarray]:
     """Compute eigenvalues and eigenvector for a given matrix `A`.
     
     Parameters
@@ -10,7 +10,7 @@ def eig(A: np.ndarray, max_iter: int) -> tuple[np.ndarray, np.ndarray]:
     
     max_iter: `int`, the maximum number of iteration the functions does.
 
-    roc: `float`, rate of convergence, `0 < roc <= 1` lower means more precise
+    atol: `float`, absolute tollerance of `i` and `i+1` eigenvalue
     
     Returs
     ------
@@ -28,7 +28,8 @@ def eig(A: np.ndarray, max_iter: int) -> tuple[np.ndarray, np.ndarray]:
     Ak = A.copy()
 
     i = 0
-    while i < max_iter:
+    convergence = False
+    while i < max_iter and not convergence:
         l_eigv = np.diagonal(Ak).reshape(-1, 1)
 
         Q, R = qr(Ak)
@@ -37,13 +38,13 @@ def eig(A: np.ndarray, max_iter: int) -> tuple[np.ndarray, np.ndarray]:
         i += 1
 
         eigv = np.diagonal(Ak).reshape(-1, 1)
-        eig_upd = l_eigv - eigv
-        eig_upd = (eig_upd.T @ eig_upd).flatten()
+        convergence = np.allclose(l_eigv, eigv, atol=atol)
+
 
 
     return eigv, eigenvectors
 
-def eigsym(A: np.ndarray, max_iter: int, roc: float) -> tuple[np.ndarray, np.ndarray]:
+def eigsym(A: np.ndarray, max_iter: int, atol: float) -> tuple[np.ndarray, np.ndarray]:
     """Compute eigenvalues and eigenvectors for a given symmetric matrix `A`.
     
     Parameters
@@ -52,7 +53,7 @@ def eigsym(A: np.ndarray, max_iter: int, roc: float) -> tuple[np.ndarray, np.nda
     
     max_iter: `int`, the maximum number of iteration the functions does.
 
-    roc: `float`, rate of convergence, `0 < roc <= 1` lower means more precise
+    atol: `float`, absolute tollerance of `i` and `i+1` eigenvalue
 
     Returns
     ------
@@ -66,15 +67,13 @@ def eigsym(A: np.ndarray, max_iter: int, roc: float) -> tuple[np.ndarray, np.nda
     # Square matrix assumption
     m, n = A.shape
     assert m == n
-    assert roc > 0 and roc <= 1
     
     Ak = np.copy(A)
     V = np.eye(m, n)
-    last_eigenvalue = []
 
     i = 0
-    eig_upd = np.inf
-    while i < max_iter and eig_upd > roc:
+    convergence = False
+    while i < max_iter and not convergence:
         l_eigv = np.diagonal(Ak).reshape(-1, 1)
 
         Q, R = qr(Ak)
@@ -83,8 +82,7 @@ def eigsym(A: np.ndarray, max_iter: int, roc: float) -> tuple[np.ndarray, np.nda
         i += 1
 
         eigv = np.diagonal(Ak).reshape(-1, 1)
-        eig_upd = l_eigv - eigv
-        eig_upd = (eig_upd.T @ eig_upd).flatten()
+        convergence = np.allclose(l_eigv, eigv, atol=atol)
 
     eigenvectors = V
     
