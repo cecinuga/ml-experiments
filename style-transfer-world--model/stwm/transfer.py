@@ -1,0 +1,156 @@
+"""Candidate A: style transfer as closed-form optimal transport in latent space. Zero weights.
+
+The theory in four lines (details in the README):
+
+* Model the clip's content latents as a Gaussian N(mu_c, S_c) and the style
+  image's latents as N(mu_s, S_s), both clip-level (all frames pooled).
+* The map that turns the first into the second while moving every vector as
+  little as possible (the Monge map, Gaussian case) is affine:
+
+      T(z) = mu_s + A (z - mu_c),   A = S_c^-1/2 (S_c^1/2 S_s S_c^1/2)^1/2 S_c^-1/2
+
+* The knob slides along the straight transport path (McCann interpolation):
+  T_alpha(z) = (1 - alpha) z + alpha T(z). With content measured as "how far the
+  latents moved" and style as squared W2 distance, minimising L_v + lambda L_s gives
+  exactly this path at alpha = lambda / (1 + lambda). Along it the remaining style
+  distance is (1 - alpha) W, so the "fraction of style distance closed" rho
+  (W2^2 sense) is 1 - (1 - alpha)^2, and alpha = 1 - sqrt(1 - rho).
+* The map is one affine function applied at every position of every frame, so it
+  commutes with any warp: if the content latents move coherently, so do the
+  stylised ones. Coherence comes for free, with no optical flow.
+
+The colour finish is the same idea in 3D: the Monge-Kantorovich linear (MKL)
+map between the Lab colour distributions of the output clip and the style image.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+
+def lam_to_alpha(lam: float) -> float:
+    return lam / (1.0 + lam)
+
+
+def rho_to_alpha(rho: float) -> float:
+    return 1.0 - math.sqrt(max(0.0, 1.0 - rho))
+
+
+def _sym_sqrt(S: torch.Tensor, inverse: bool = False, floor: float = 1e-10) -> torch.Tensor:
+    w, V = torch.linalg.eigh(S)
+    w = w.clamp_min(floor)
+    d = w.rsqrt() if inverse else w.sqrt()
+    return (V * d) @ V.T
+
+
+@dataclass
+class GaussianOT:
+    """The fitted map (float64): T(z) = mu_s + A (z - mu_c)."""
+
+    mu_c: torch.Tensor
+    mu_s: torch.Tensor
+    A: torch.Tensor
+    w2: float  # Wasserstein-2 distance between the two Gaussians
+
+    def apply(self, z: torch.Tensor, alpha: float) -> torch.Tensor:
+        """z: (..., C, h, w) standardised latents -> moved by alpha along the transport path."""
+        if alpha == 0:
+            return z
+        c = z.shape[-3]
+        flat = z.movedim(-3, -1).reshape(-1, c).double()
+        moved = self.mu_s + (flat - self.mu_c) @ self.A.T
+        out = flat + alpha * (moved - flat)
+        return out.to(z.dtype).reshape(*z.movedim(-3, -1).shape).movedim(-1, -3)
+
+
+def fit_gaussian(z: torch.Tensor, max_points: int = 200_000, seed: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+    """Mean and covariance (float64) of a latent cloud given as (..., C, h, w): every position is a sample."""
+    c = z.shape[-3]
+    x = z.movedim(-3, -1).reshape(-1, c).double()
+    if x.shape[0] > max_points:
+        g = torch.Generator().manual_seed(seed)
+        x = x[torch.randperm(x.shape[0], generator=g)[:max_points]]
+    mu = x.mean(0)
+    xc = x - mu
+    return mu, (xc.T @ xc) / max(1, x.shape[0] - 1)
+
+
+def w2_gaussian(mu1, S1, mu2, S2) -> float:
+    """Closed-form W2 between Gaussians: |mu1 - mu2|^2 + tr(S1 + S2 - 2 (S1^1/2 S2 S1^1/2)^1/2)."""
+    r1 = _sym_sqrt(S1)
+    cross = _sym_sqrt(r1 @ S2 @ r1)
+    val = (mu1 - mu2).square().sum() + torch.trace(S1 + S2 - 2 * cross)
+    return float(val.clamp_min(0).sqrt())
+
+
+def ot_from_stats(mu_c: torch.Tensor, S_c: torch.Tensor, mu_s: torch.Tensor, S_s: torch.Tensor,
+                  eps: float = 1e-3) -> GaussianOT:
+    """The Gaussian Monge map from (mu_c, S_c) to (mu_s, S_s), all float64.
+
+    eps regularises both covariances (S + eps I): with a few thousand samples in a
+    couple of hundred dimensions the smallest eigenvalues are noise, and their
+    inverse square roots would amplify it.
+    """
+    eye = torch.eye(S_c.shape[0], dtype=S_c.dtype)
+    S_c, S_s = S_c + eps * eye, S_s + eps * eye
+    rc, rci = _sym_sqrt(S_c), _sym_sqrt(S_c, inverse=True)
+    A = rci @ _sym_sqrt(rc @ S_s @ rc) @ rci
+    return GaussianOT(mu_c=mu_c, mu_s=mu_s, A=A, w2=w2_gaussian(mu_c, S_c, mu_s, S_s))
+
+
+def fit_ot(content: torch.Tensor, style: torch.Tensor, eps: float = 1e-3) -> GaussianOT:
+    """Fit the clip-level map from the content latents (all frames) to the style latents."""
+    mu_c, S_c = fit_gaussian(content)
+    mu_s, S_s = fit_gaussian(style)
+    return ot_from_stats(mu_c, S_c, mu_s, S_s, eps)
+
+
+# ---------------------------------------------------------------------------- colour
+
+
+def rgb_to_lab(rgb: np.ndarray) -> np.ndarray:
+    """float RGB in [0, 1], (..., 3) -> Lab (L in [0, 100])."""
+    import cv2
+
+    shape = rgb.shape
+    lab = cv2.cvtColor(rgb.reshape(-1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)
+    return lab.reshape(shape)
+
+
+def lab_to_rgb(lab: np.ndarray) -> np.ndarray:
+    import cv2
+
+    shape = lab.shape
+    rgb = cv2.cvtColor(lab.reshape(-1, 1, 3).astype(np.float32), cv2.COLOR_LAB2RGB)
+    return np.clip(rgb.reshape(shape), 0, 1)
+
+
+def mkl_colour(frames: np.ndarray, style: np.ndarray, beta: float = 1.0, eps: float = 1e-4) -> np.ndarray:
+    """Monge-Kantorovich linear colour transfer in Lab, fitted on the whole clip at once.
+
+    frames: (T, H, W, 3) float RGB in [0, 1]; style: (h, w, 3). beta blends with the input
+    (0 = unchanged, 1 = the style's Lab mean and covariance exactly). One global map per
+    clip, so it cannot add flicker.
+    """
+    if beta <= 0:
+        return frames
+    src = rgb_to_lab(frames).reshape(-1, 3).astype(np.float64)
+    ref = rgb_to_lab(style).reshape(-1, 3).astype(np.float64)
+    mu_x, mu_y = src.mean(0), ref.mean(0)
+    Sx = np.cov(src, rowvar=False) + eps * np.eye(3)
+    Sy = np.cov(ref, rowvar=False) + eps * np.eye(3)
+
+    def sqrtm(S, inv=False):
+        w, V = np.linalg.eigh(S)
+        w = np.clip(w, 1e-10, None)
+        return (V * (w ** (-0.5 if inv else 0.5))) @ V.T
+
+    rx, rxi = sqrtm(Sx), sqrtm(Sx, inv=True)
+    A = rxi @ sqrtm(rx @ Sy @ rx) @ rxi
+    moved = mu_y + (src - mu_x) @ A.T
+    out = src + beta * (moved - src)
+    return lab_to_rgb(out.reshape(frames.shape).astype(np.float32))
