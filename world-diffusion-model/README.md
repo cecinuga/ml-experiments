@@ -52,6 +52,10 @@ held-out ones in `data/eval/`.
 A filter that fails step 2 gets dropped from `FILTER_NAMES` or has its range
 narrowed in `sample_params`, then step 2 runs again.
 
+To check step 2 by eye, `python scripts/inspect_flicker.py --video <one video>`
+writes a slow mp4 per filter (source | filtered | residual | residual of a
+steady copy) and prints sanity checks of the metric on that clip.
+
 ## The flicker metric, and why it's contrast-normalized
 
 The flicker score warps frame t+1 back onto frame t with the source clip's
