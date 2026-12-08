@@ -3,17 +3,20 @@
   python scripts/inspect_flicker.py --video data/videos/some_clip.mp4 --out artifacts/inspect
 
 Takes one 8-frame clip and writes, for each filter, a slow mp4 and a PNG with
-four panels per frame, into a folder named after the video
+five panels per frame, into a folder named after the video
 (artifacts/inspect/some_clip/<filter>.mp4 and .png):
 
-  source | filtered | residual of filtered | residual of carried
+  source | filtered | stabilized | residual of filtered | residual of stabilized
 
+"Stabilized" is what training actually uses: the filtered clip after the
+flow-guided moving average (wdm.flow.stabilize, blend weight --alpha).
 Residual = |out_t - warp(out_t+1)| on pixels the forward-backward check trusts,
 amplified x4 (untrusted pixels are painted blue). It's what the flicker score
-adds up. "Carried" is the first filtered frame dragged along the source's
-motion: steady by construction, so its residual is what "no flicker" looks
-like. A steady filter's residual looks like the carried one (dark, a bit of
-light on edges); a flickering one lights up on flat areas too.
+adds up: dark = steady, bright = changed between frames.
+
+The table prints rel_warp for the filtered and the stabilized clip, plus
+"floor": the filter's first frame dragged along the source's motion, steady by
+construction, so its score is the ruler's own error for that kind of image.
 
 It also prints metric sanity checks on this clip: the source with 2x contrast
 (steady, so it should stay under the gate), the source with fresh noise on
@@ -29,7 +32,8 @@ import cv2
 import numpy as np
 
 from wdm.filters import FILTER_NAMES, make_filter, sample_params
-from wdm.flow import carry, rel_warp, source_flows, warp
+from wdm.flow import backward_flows, carry, rel_warp, source_flows, stabilize, warp
+from wdm.pairs import STABILIZE_ALPHA
 from wdm.video import read_video
 
 GAIN = 4.0
@@ -64,6 +68,7 @@ def main() -> None:
     p.add_argument("--out", default="artifacts/inspect", help="parent folder; files go in <out>/<video name>/")
     p.add_argument("--fps", type=float, default=2.0, help="playback speed of the mp4s (slow on purpose)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--alpha", type=float, default=STABILIZE_ALPHA, help="stabilization blend weight (1 = off)")
     args = p.parse_args()
 
     frames, _ = read_video(args.video, max_frames=600)
@@ -71,7 +76,7 @@ def main() -> None:
         raise SystemExit(f"need at least 8 frames, got {len(frames)}")
     start = args.start if args.start is not None else (len(frames) - 8) // 2
     src = frames[start:start + 8]
-    flows = source_flows(src)
+    flows, back = source_flows(src), backward_flows(src)
     out_dir = Path(args.out) / Path(args.video).stem
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
@@ -88,20 +93,22 @@ def main() -> None:
     print(f"  source carried         normalized {rel_warp(carry(src[0], src), src, flows=flows):6.2f}"
           f"{'':15}expect: < 1\n")
 
-    print(f"{'filter':<10} {'rel_warp':>9} {'floor':>7}  params")
+    print(f"{'filter':<10} {'filtered':>9} {'stabilized':>11} {'floor':>7}  params   (stabilized at alpha={args.alpha})")
     for name in FILTER_NAMES:
         params = sample_params(name, rng)
         f = make_filter(name, params, src)
         out = [f(x) for x in src]
-        steady = carry(out[0], src)
-        r_out, r_steady = residuals(out, flows), residuals(steady, flows)
+        stab = stabilize(out, src, args.alpha, back)
+        r_out, r_stab = residuals(out, flows), residuals(stab, flows)
         blank = np.zeros_like(src[0])
-        panels = [np.hstack([src[t], out[t], r_out[t] if t < 7 else blank, r_steady[t] if t < 7 else blank])
+        panels = [np.hstack([src[t], out[t], stab[t], r_out[t] if t < 7 else blank, r_stab[t] if t < 7 else blank])
                   for t in range(8)]
         write(panels, out_dir / name, args.fps)
         shown = {k: round(v, 3) if isinstance(v, float) else v for k, v in params.items()}
-        print(f"{name:<10} {rel_warp(out, src, flows=flows):>9.2f} {rel_warp(steady, src, flows=flows):>7.2f}  {shown}")
-    print(f"\nwrote {out_dir}/<filter>.mp4 and .png  (panels: source | filtered | residual | carried residual)")
+        print(f"{name:<10} {rel_warp(out, src, flows=flows):>9.2f} {rel_warp(stab, src, flows=flows):>11.2f} "
+              f"{rel_warp(carry(out[0], src), src, flows=flows):>7.2f}  {shown}")
+    print(f"\nwrote {out_dir}/<filter>.mp4 and .png  "
+          f"(panels: source | filtered | stabilized | residual of filtered | residual of stabilized)")
 
 
 if __name__ == "__main__":

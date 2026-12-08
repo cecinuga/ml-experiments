@@ -18,6 +18,7 @@ import numpy as np
 
 from .color import mkl_apply, mkl_fit, to_float, to_uint8
 from .filters import FILTER_NAMES, sample_filter
+from .flow import stabilize
 from .video import read_image, read_video
 
 
@@ -93,18 +94,28 @@ def recolour_clip(frames: list[np.ndarray], palette_img: np.ndarray) -> list[np.
     return [to_uint8(mkl_apply(to_float(f), fit)) for f in frames]
 
 
+# Blend weight of the flow-guided moving average applied to procedural targets.
+# Filtering frame by frame flickers (see check_targets.py); 1.0 turns it off.
+STABILIZE_ALPHA = 0.5
+
+
 def make_pair_c(clip: Sequence[np.ndarray], other_frame: np.ndarray, rng: np.random.Generator,
                 palette_img: np.ndarray | None = None,
-                names: Sequence[str] = FILTER_NAMES) -> Pair:
-    """Procedural style: the same filter (and recolouring) on the clip and on the reference."""
+                names: Sequence[str] = FILTER_NAMES, alpha: float = STABILIZE_ALPHA) -> Pair:
+    """Procedural style: the same filter (and recolouring) on the clip and on the reference.
+
+    The filtered clip is then stabilized along the source's optical flow, because most
+    filters make hard per-pixel decisions that flip from frame to frame, and a target
+    that flickers would teach the model to flicker.
+    """
     clip = list(clip)
     name, params, f = sample_filter(rng, clip, names)
-    target = [f(fr) for fr in clip]
+    target = stabilize([f(fr) for fr in clip], clip, alpha)
     ref = f(other_frame)
     if palette_img is not None:
         target = recolour_clip(target, palette_img)
         ref = recolour_clip([ref], palette_img)[0]
-    return Pair("C", clip, target, ref, {"filter": name, "params": params,
+    return Pair("C", clip, target, ref, {"filter": name, "params": params, "alpha": alpha,
                                          "recoloured": palette_img is not None})
 
 

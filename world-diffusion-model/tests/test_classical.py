@@ -4,7 +4,7 @@ from conftest import moving_clip, scene
 
 from wdm.color import lab_px, mkl_apply, mkl_fit, palette_lock, to_float
 from wdm.filters import FILTER_NAMES, kuwahara, make_filter, posterize, fit_palette, sample_filter, sample_params, strip
-from wdm.flow import carry, flow, rel_warp, source_flows, visible, warp, warp_error
+from wdm.flow import carry, flow, rel_warp, source_flows, stabilize, visible, warp, warp_error
 from wdm.metrics import content_scores, gabor_distance, swd
 
 
@@ -140,3 +140,15 @@ def test_carried_clip_is_the_floor_and_per_frame_filtering_is_not():
     steady = carry(noisy[0], src)                # same noisy texture, moved with the scene
     assert rel_warp(steady, src) < 1.0           # steady content scores at or below the source
     assert rel_warp(noisy, src) > 2 * rel_warp(steady, src)  # same texture, redrawn each frame
+
+
+def test_stabilize_removes_flicker_and_leaves_steady_content_alone():
+    src = moving_clip(dx=1.5, dy=0.5)
+    noisy = [np.clip(f + np.random.default_rng(t).normal(0, 8, f.shape), 0, 255).astype(np.uint8)
+             for t, f in enumerate(src)]
+    assert stabilize(noisy, src, 1.0) == noisy                       # alpha 1 = off
+    assert rel_warp(stabilize(noisy, src, 0.5), src) < 0.7 * rel_warp(noisy, src)
+    steady = carry(noisy[0], src)                                    # nothing to remove here
+    out = stabilize(steady, src, 0.5)
+    diff = np.mean([np.abs(a.astype(float) - b)[16:-16, 16:-16].mean() for a, b in zip(out, steady)])
+    assert diff < 2.0                                                # grey levels, out of 255

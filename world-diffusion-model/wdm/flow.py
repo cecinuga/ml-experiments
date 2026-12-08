@@ -26,12 +26,11 @@ def flow(a: np.ndarray, b: np.ndarray, preset: int = cv2.DISOPTICAL_FLOW_PRESET_
     return _dis(preset).calc(ga, gb, None)
 
 
-def warp(img: np.ndarray, fl: np.ndarray) -> np.ndarray:
+def warp(img: np.ndarray, fl: np.ndarray, interp: int = cv2.INTER_LINEAR) -> np.ndarray:
     """Sample img at p + fl(p) for every pixel p (backward warping)."""
     H, W = fl.shape[:2]
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
-    return cv2.remap(img, gx + fl[..., 0], gy + fl[..., 1], cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_REPLICATE)
+    return cv2.remap(img, gx + fl[..., 0], gy + fl[..., 1], interp, borderMode=cv2.BORDER_REPLICATE)
 
 
 def visible(f_ab: np.ndarray, f_ba: np.ndarray) -> np.ndarray:
@@ -116,4 +115,48 @@ def carry(frame: np.ndarray, src: Sequence[np.ndarray]) -> list[np.ndarray]:
     for t in range(len(src) - 1):
         moved = warp(out[-1].astype(np.float32), flow(src[t + 1], src[t]))
         out.append(np.clip(moved, 0, 255).astype(frame.dtype) if frame.dtype == np.uint8 else moved)
+    return out
+
+
+def backward_flows(src: Sequence[np.ndarray], soften: float = 2.0) -> list[tuple[np.ndarray, np.ndarray]]:
+    """For t = 1..T-1: (flow from frame t back to t-1, soft trust mask on frame t's grid).
+
+    The mask is the forward-backward check, blurred by `soften` pixels so that
+    blending switches on and off smoothly instead of leaving a seam.
+    """
+    out = []
+    for t in range(1, len(src)):
+        f_back, f_fwd = flow(src[t], src[t - 1]), flow(src[t - 1], src[t])
+        m = visible(f_back, f_fwd).astype(np.float32)
+        out.append((f_back, cv2.GaussianBlur(m, (0, 0), soften) if soften > 0 else m))
+    return out
+
+
+def stabilize(frames: Sequence[np.ndarray], src: Sequence[np.ndarray], alpha: float = 0.5,
+              back: list[tuple[np.ndarray, np.ndarray]] | None = None) -> list[np.ndarray]:
+    """Flow-guided moving average: each frame is blended with the previous result moved onto it.
+
+        y_0 = x_0,   y_t = alpha * x_t + (1 - alpha) * warp(y_{t-1})   where the flow is trusted
+
+    It's a first-order low-pass filter in time that runs along the motion instead of
+    through fixed pixels, so it removes flicker without smearing moving content. For
+    flicker that is independent from frame to frame, the variance of the
+    frame-to-frame difference shrinks by alpha^2 / (2 - alpha): 1/6 at alpha 0.5.
+    Where the forward-backward check fails (occlusions, new content) the frame is
+    kept as it is. alpha = 1 changes nothing. `back` is backward_flows(src), if
+    already computed. The warp is bicubic: the result is resampled again at every
+    frame, and bilinear sampling would blur fine texture a little more each time.
+    """
+    if alpha >= 1:
+        return list(frames)
+    back = back if back is not None else backward_flows(src)
+    out = [np.asarray(frames[0], np.float32)]
+    for t in range(1, len(frames)):
+        x = np.asarray(frames[t], np.float32)
+        f_back, m = back[t - 1]
+        w = (1 - alpha) * m
+        w = w[..., None] if x.ndim == 3 else w
+        out.append((1 - w) * x + w * warp(out[-1], f_back, cv2.INTER_CUBIC))
+    if np.asarray(frames[0]).dtype == np.uint8:
+        return [np.clip(np.rint(y), 0, 255).astype(np.uint8) for y in out]
     return out
