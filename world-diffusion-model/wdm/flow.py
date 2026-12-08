@@ -118,6 +118,35 @@ def carry(frame: np.ndarray, src: Sequence[np.ndarray]) -> list[np.ndarray]:
     return out
 
 
+def flow_move(canvas: np.ndarray, src: Sequence[np.ndarray], margin: int = 0) -> list[np.ndarray]:
+    """A still image moved the way a real clip moves: the type B2 training clips.
+
+    canvas is (H + 2 margin, W + 2 margin, 3); frame 0 is its centre window, aligned with
+    src[0]. Every later frame shows, at each pixel, the canvas point that the source's
+    motion carried there, so a painting moves like real footage. The margin gives content
+    that enters the frame real canvas pixels instead of a smeared border.
+
+    Same idea as `carry`, but carry resamples the previous frame at every step, and seven
+    bilinear resamples blur fine brush texture a little more each frame. Here each pixel's
+    track is chained back to frame 0 through the backward flows (a smooth coordinate field,
+    which interpolates without loss), and the canvas is sampled once per frame, bicubic.
+    """
+    H, W = src[0].shape[:2]
+    gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    grid = np.stack([gx, gy], -1)
+    disp = np.zeros_like(grid)          # frame t pixel -> its position in frame 0, minus the pixel
+    frames = [canvas[margin:margin + H, margin:margin + W].copy()]
+    for t in range(1, len(src)):
+        back = flow(src[t], src[t - 1])                 # pixel of frame t -> its position in t-1
+        # position in frame 0 = (position in t-1) + displacement of frame t-1 sampled there;
+        # the displacement is replicated past the border, so new content extrapolates outward.
+        disp = back + warp(disp, back)
+        pos = grid + disp + margin
+        frames.append(cv2.remap(canvas, pos[..., 0], pos[..., 1], cv2.INTER_CUBIC,
+                                borderMode=cv2.BORDER_REFLECT))
+    return frames
+
+
 def backward_flows(src: Sequence[np.ndarray], soften: float = 2.0) -> list[tuple[np.ndarray, np.ndarray]]:
     """For t = 1..T-1: (flow from frame t back to t-1, soft trust mask on frame t's grid).
 

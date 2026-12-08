@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 from skimage.metrics import structural_similarity
 
+from .color import lab_px
 from .filters import strip
 
 
@@ -66,3 +67,18 @@ def content_scores(out: np.ndarray, src: np.ndarray) -> tuple[float, float]:
 def clip_content_scores(out: list[np.ndarray], src: list[np.ndarray]) -> tuple[float, float]:
     s = np.array([content_scores(o, x) for o, x in zip(out, src)])
     return float(s[:, 0].mean()), float(s[:, 1].mean())
+
+
+def known_answer_scores(out: list[np.ndarray], answer: list[np.ndarray]) -> dict:
+    """Distance to the known right output, frame by frame (filter test set only).
+
+    Lab SWD for colour and Gabor-statistics distance for texture, each between output
+    frame t and answer frame t, averaged over the clip. Guidance pushes on the same kind
+    of statistics but toward the reference, never toward the answer, so this is the one
+    style number it can't optimize directly.
+    """
+    return {
+        "answer_lab_swd": float(np.mean([swd(lab_px(o), lab_px(a)) for o, a in zip(out, answer)])),
+        "answer_gabor": float(np.mean([np.linalg.norm(gabor_stats(o) - gabor_stats(a))
+                                       for o, a in zip(out, answer)])),
+    }

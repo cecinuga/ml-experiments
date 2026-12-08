@@ -13,7 +13,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Only the frozen V-JEPA 2.1 encoder needs these (check_encoder, fit_pca, build_cache).
+# Only the frozen V-JEPA 2.1 encoder (check_encoder, fit_pca, build_cache) and the energy
+# terms of guided sampling (wdm/energy.py, tests/test_energy.py) need these.
 # timm and einops are what the facebookresearch/vjepa2 hub entry declares.
 encoder = ["torch>=2.5", "timm", "einops"]
 dev = ["pytest>=8"]

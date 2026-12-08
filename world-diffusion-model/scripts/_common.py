@@ -28,6 +28,11 @@ def data_lists(args) -> tuple[list[Path], list[Path]]:
     return videos, paintings
 
 
+def train_mix(paintings) -> tuple[float, float, float]:
+    """A:B1:B2 = 50/25/25 with paintings; natural clips only without them."""
+    return (0.5, 0.25, 0.25) if paintings else (1.0, 0.0, 0.0)
+
+
 def rng(args) -> np.random.Generator:
     return np.random.default_rng(args.seed)
 

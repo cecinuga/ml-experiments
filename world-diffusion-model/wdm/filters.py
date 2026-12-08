@@ -1,8 +1,16 @@
 """Classical image operations: the strip and the procedural style filters.
 
 Every function takes and returns RGB uint8 frames of shape (H, W, 3).
-Filter parameters are drawn once per clip (see `sample_filter`), so the same
-look is applied to every frame and the targets don't flicker by construction.
+
+The strip is what the content input goes through. In training its settings are
+drawn once per clip (`sample_strip`), so the denoiser can't learn to undo one
+fixed blur and read the look back out of its input; at inference it's fixed
+(sigma 2 px, no tone change).
+
+The filters no longer make training targets: they only build the filter test
+set, where the right answer is known (see `pairs.make_test_c`). Their
+parameters are drawn once per clip (`sample_filter`), so every frame gets the
+same look.
 """
 
 from collections.abc import Callable, Sequence
@@ -16,11 +24,28 @@ FrameFn = Callable[[Frame], Frame]
 FILTER_NAMES = ("stylize", "pencil", "edge", "oil", "kuwahara", "xdog", "poster")
 
 
-def strip(frame: Frame, sigma: float = 1.5) -> Frame:
-    """Grayscale + Gaussian blur: keeps shapes and motion, drops colour and texture."""
-    g = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+# Ranges of the training strip, drawn once per clip. Inference uses STRIP_DEFAULT.
+STRIP_RANGES = {"sigma": (1.0, 3.0), "gamma": (0.7, 1.4), "contrast": (0.7, 1.3)}
+STRIP_DEFAULT = {"sigma": 2.0, "gamma": 1.0, "contrast": 1.0}
+
+
+def strip(frame: Frame, sigma: float = 2.0, gamma: float = 1.0, contrast: float = 1.0) -> Frame:
+    """Grayscale, tone jitter, Gaussian blur: keeps shapes and motion, drops colour,
+    grade and fine texture.
+
+    gamma and contrast change the tone curve (g ** gamma, then a stretch around mid-grey),
+    so the original grading can't be read back out of the result. With the defaults this
+    is the inference strip: plain grayscale blurred by 2 px.
+    """
+    g = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    g = ((g ** gamma - 0.5) * contrast + 0.5).clip(0, 1)
     g = cv2.GaussianBlur(g, (0, 0), sigma)
-    return cv2.cvtColor(g, cv2.COLOR_GRAY2RGB)
+    return cv2.cvtColor((g * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
+
+
+def sample_strip(rng: np.random.Generator) -> dict:
+    """One training strip setting, drawn ONCE per clip."""
+    return {k: float(rng.uniform(lo, hi)) for k, (lo, hi) in STRIP_RANGES.items()}
 
 
 def kuwahara(img: Frame, r: int = 4) -> Frame:

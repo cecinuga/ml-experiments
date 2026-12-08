@@ -1,8 +1,11 @@
 """The frozen encoder E: V-JEPA 2.1 ViT-B/16 from the facebookresearch/vjepa2 hub.
 
 Needs torch (and ideally a GPU). It's the only neural network in Phase 1, and
-it's never trained. 8 frames of 256x256 -> 4 tubelets x 16 x 16 = 1024 tokens
-of 768 dims, in (time, row, column) order.
+it's never trained. `__call__` encodes without gradients (caching); `encode_t` keeps
+them, for the content term of guided sampling (wdm.energy.d_content).
+
+8 frames of 256x256 -> 4 tubelets x 16 x 16 = 1024 tokens of 768 dims, in
+(time, row, column) order.
 """
 
 from collections.abc import Sequence
@@ -43,6 +46,16 @@ class Encoder:
                                              enabled=self.device.startswith("cuda")):
             z = self.model(x)
         return z.float().cpu().numpy()
+
+    def encode_t(self, x):
+        """The differentiable path, for guided sampling: x is a torch tensor [B, 3, T, H, W]
+        in [0, 1]. Gradients flow back to x; the weights stay frozen. Returns [B, N, 768]."""
+        torch = self.torch
+        x = (x.to(self.device) - self.mean) / self.std
+        with torch.autocast(self.device.split(":")[0], dtype=torch.bfloat16,
+                            enabled=self.device.startswith("cuda")):
+            z = self.model(x)
+        return z.float()
 
     def image(self, img: np.ndarray) -> np.ndarray:
         """A still image as a static 2-frame clip, so its tokens share the video distribution."""

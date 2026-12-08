@@ -1,4 +1,4 @@
-"""Colour tools: the MKL palette lock and Lab pixel clouds.
+"""Colour tools: the MKL palette lock (and its beta blend) and Lab pixel clouds.
 
 MKL (Pitie & Kokaram 2007) is the closed-form optimal transport map between two
 Gaussians. Fitted once per clip, it's one global pointwise map, so it commutes
@@ -36,6 +36,16 @@ def mkl_apply(img: np.ndarray, fit: tuple[np.ndarray, np.ndarray, np.ndarray]) -
     return ((img.reshape(-1, 3) - mx) @ T + my).reshape(img.shape).clip(0, 1)
 
 
+def mkl_blend(img: np.ndarray, fit: tuple[np.ndarray, np.ndarray, np.ndarray], beta: float) -> np.ndarray:
+    """The palette knob: 0 leaves img unchanged, 1 gives exactly the reference palette.
+
+    A blend of two pointwise maps is still one pointwise map, so it can't add flicker either.
+    """
+    if beta == 0:
+        return img
+    return (1 - beta) * img + beta * mkl_apply(img, fit)
+
+
 def to_float(frame: np.ndarray) -> np.ndarray:
     return frame.astype(np.float32) / 255
 
@@ -44,11 +54,16 @@ def to_uint8(img: np.ndarray) -> np.ndarray:
     return (img.clip(0, 1) * 255 + 0.5).astype(np.uint8)
 
 
-def palette_lock(frames: list[np.ndarray], ref: np.ndarray) -> list[np.ndarray]:
-    """One MKL map fitted on every frame of the clip together, applied to each frame."""
+def palette_lock(frames: list[np.ndarray], ref: np.ndarray, beta: float = 1.0) -> list[np.ndarray]:
+    """One MKL map fitted on every frame of the clip together, applied to each frame.
+
+    beta blends it with the clip's own colours (see mkl_blend). The baseline uses the
+    full lock (1.0); the model's output is locked by the same beta that weighs style
+    against content at sampling time.
+    """
     src = np.concatenate([to_float(f).reshape(-1, 3) for f in frames])
     fit = mkl_fit(src, to_float(ref).reshape(-1, 3))
-    return [to_uint8(mkl_apply(to_float(f), fit)) for f in frames]
+    return [to_uint8(mkl_blend(to_float(f), fit, beta)) for f in frames]
 
 
 def lab_px(img: np.ndarray) -> np.ndarray:

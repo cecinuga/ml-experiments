@@ -3,32 +3,54 @@
 Video style transfer as a diffusion model in the latent space of a frozen JEPA
 world model (V-JEPA 2.1 ViT-B). Not autoregressive, not an LLM. The project
 runs in six phases: (1) this classical toolkit, (2) a decoder from tokens back
-to pixels, (3) a content-only denoiser, (4) style conditioning, (5) temporal
-consistency, (6) evaluation and ablations.
+to pixels, (3) a content-only denoiser, (4) style conditioning and guided
+sampling, (5) temporal consistency, (6) evaluation and ablations.
+
+## The idea in one paragraph
+
+Nothing is trained on stylized data, and there are no labels. The model learns
+to **rebuild** a clip from two hints: a stripped version of the clip (gray,
+blurred, tone-jittered: shapes and motion, no look) and a style reference taken
+from the same source (another frame of the same video, or another crop of the
+same painting). That teaches it to render any look it is shown. **Style
+transfer happens at sampling time**: the sampler decodes its current guess,
+scores it with a classical energy and follows the gradient,
+
+    E_beta = (1 - beta) * D_content + beta * D_style + gamma * D_time
+
+where D_content is the distance to the input's content tokens, D_style the
+colour and texture distance to the reference, and D_time the flicker beyond the
+input's own. beta is the user's knob between "keep my video" and "look like the
+reference". The procedural filters are no longer training targets: they build
+the one test where the right answer is known.
+
+## What Phase 1 builds
 
 Phase 1 trains nothing. It builds everything the later phases lean on:
 
 | Piece | What it is | Where |
 |---|---|---|
-| Strip | grayscale + Gaussian blur: removes colour and fine texture (the "style") so the encoder sees content only | `wdm/filters.py` |
-| 7 procedural styles | stylize, pencil, edge, oil, kuwahara, xdog, poster (OpenCV), parameters drawn once per clip | `wdm/filters.py` |
-| MKL colour transfer | the closed-form linear map that gives one colour cloud the mean and covariance of another; also the final palette lock | `wdm/color.py` |
-| Training pairs | A: two clips of the same video (natural swap); B: a pan across a painting; C: a clip and a filter applied to it. Mixed 40/20/40 | `wdm/pairs.py` |
-| Optical flow | DIS flow with the forward-backward occlusion check | `wdm/flow.py` |
-| Classical metrics | Lab sliced Wasserstein (colour), Gabor statistics (texture), SSIM and Canny F1 after stripping (content), flow-warped error (flicker) | `wdm/metrics.py`, `wdm/flow.py` |
-| Encoder | frozen V-JEPA 2.1 ViT-B/16: 8 frames at 256 px give 1024 tokens of 768 dims | `wdm/encoder.py` |
+| Strip | grayscale, tone jitter (gamma, contrast), Gaussian blur. Random per training clip (σ 1–3 px, γ 0.7–1.4, contrast 0.7–1.3) so the denoiser can't undo one fixed blur; fixed at σ 2 px for inference | `wdm/filters.py` |
+| Training clips | every clip is its own target. A: a real clip, reference = a frame of the same video ≥ 3 s away. B1: a pan across a painting, reference = another crop of it. B2: a painting crop moved along a real clip's optical flow. Mixed 50/25/25 | `wdm/pairs.py` |
+| Filter test set | held-out clips only. One of 7 OpenCV filters (stylize, pencil, edge, oil, kuwahara, xdog, poster) on a frame of another clip (the reference) and on the clip (the known answer), stabilized along the flow and recoloured toward a painting | `wdm/pairs.py` |
+| MKL colour transfer | the closed-form map giving one colour cloud the mean and covariance of another; `mkl_blend` is the β-blended palette lock | `wdm/color.py` |
+| Optical flow | DIS flow, forward-backward occlusion check, flow-guided stabilization, `flow_move` for B2 clips | `wdm/flow.py` |
+| Classical metrics | Lab sliced Wasserstein (colour), Gabor statistics (texture), SSIM and Canny F1 after stripping (content), flow-warped error (flicker), distance to the known answer | `wdm/metrics.py`, `wdm/flow.py` |
+| Energy terms | D_content, D_style, D_time and E_beta in PyTorch, with torch twins of the strip, Lab, Gabor and warp tools | `wdm/energy.py` |
+| Encoder | frozen V-JEPA 2.1 ViT-B/16: 8 frames at 256 px give 1024 tokens of 768 dims; a gradient path for the content term | `wdm/encoder.py` |
 | PCA | fixed projection 768 to 384 with one global scale | `wdm/pca.py` |
-| Token cache | one `.npz` per pair: projected content and style tokens, target frames as JPEG | `wdm/cache.py` |
+| Token cache | one `.npz` per training clip (content and clip tokens, reference, frames); the test set in its own folder | `wdm/cache.py` |
 | Classical baseline | closest filter by Gabor distance (grid of about 30 settings) + MKL palette lock: the bar Phase 4 has to beat | `wdm/baseline.py` |
 
-Everything except `wdm/encoder.py` is NumPy + OpenCV and runs on a laptop CPU.
+Everything except `wdm/encoder.py` and `wdm/energy.py` is NumPy + OpenCV and
+runs on a laptop CPU.
 
 ## Install
 
 ```bash
 cd world-diffusion-model
 uv venv && uv pip install -e ".[dev]"          # classical parts + tests
-uv pip install -e ".[encoder]"                  # adds torch, timm, einops for the encoder
+uv pip install -e ".[encoder]"                  # adds torch, timm, einops for the encoder and energy terms
 ```
 
 (`pip install -e ".[dev]"` works the same.) This folder is its own project
@@ -39,7 +61,8 @@ checkout that this code doesn't use.
 
 Data: put content videos in `data/videos/` and painting images in
 `data/paintings/` (any nesting; mp4/avi/mov/mkv/webm, jpg/png/webp). Keep
-held-out ones in `data/eval/`.
+held-out ones in `data/eval/`: the filter test set and the baseline score are
+built only from those.
 
 To start without your own footage, `python scripts/get_davis.py` puts 12 calm
 clips from the DAVIS 2017 dataset in `data/videos/`. It fetches only those
@@ -48,23 +71,35 @@ them as MJPG `.avi` so that no video codec adds flicker of its own.
 
 | Step | Command | Needs | Gate |
 |---|---|---|---|
-| 0 | `pytest` | CPU | 32 tests pass |
-| 1 | `python scripts/check_encoder.py` | torch, GPU helps | shape `(1, 1024, 768)`; changing the last 2 frames changes the last 256 tokens most |
-| 2 | `python scripts/check_targets.py --videos data/videos --clips 40` | CPU | every filter's contrast-normalized flicker ≤ 1.3× the source |
-| 3 | `python scripts/fit_pca.py --videos data/videos --paintings data/paintings --pairs 500` | torch, GPU | 384 dims keep ≥ 95% of token variance |
-| 4 | `python scripts/score_baseline.py --videos data/eval/videos --paintings data/eval/paintings --pairs 100 --out artifacts/baseline.json` | CPU | no pass/fail: these numbers are the bar for Phase 4 |
-| 5 | `python scripts/build_cache.py --videos data/videos --paintings data/paintings --pca artifacts/pca.npz --pairs 40000 --out cache/train` | torch, GPU | the cache Phases 2 to 5 train on |
+| 0 | `pytest` | CPU (torch for `tests/test_energy.py`, skipped without it) | all tests pass |
+| 1 | `python scripts/check_encoder.py` | torch, GPU helps | shape `(1, 1024, 768)`; changing the last 2 frames changes the last 256 tokens most; gradients reach the input |
+| 2 | `python scripts/check_targets.py --videos data/videos --paintings data/paintings --clips 40` | CPU | each filter's stabilized answer flickers ≤ 1.3× its source and keeps ≥ 75% of its style shift; flow-moved paintings ≤ 1.3× |
+| 3 | `python scripts/inspect_strip.py --video <one video>` | CPU | by eye: no colour or grade survives at any strip setting, shapes stay readable at σ 3 px |
+| 4 | `python scripts/fit_pca.py --videos data/videos --paintings data/paintings --clips 500` | torch, GPU | 384 dims keep ≥ 95% of token variance |
+| 5 | `python scripts/build_test_set.py --videos data/eval/videos --paintings data/eval/paintings --cases 200 --out cache/test_c` | CPU (`--pca` adds tokens, needs torch) | the filter test set, in its own folder |
+| 6 | `python scripts/score_baseline.py --videos data/eval/videos --paintings data/eval/paintings --clips 100 --test-set cache/test_c` | CPU | no pass/fail: these numbers are the bar for Phase 4 |
+| 7 | `python scripts/build_cache.py --videos data/videos --paintings data/paintings --pca artifacts/pca.npz --clips 40000 --out cache/train` | torch, GPU | the cache Phases 2 to 5 train on |
 
-Procedural targets are stabilized along the optical flow before they're used
-(see "Taming the flicker" below). Step 2 scores them at the training blend
-weight `STABILIZE_ALPHA` in `wdm/pairs.py`; `--alphas 0.5 0.4 0.3` reports
-several at once. A filter that still fails gets dropped from `FILTER_NAMES`.
-
-To check step 2 by eye, `python scripts/inspect_flicker.py --video <one video>`
-writes a slow mp4 and a PNG per filter (source | filtered | stabilized |
-residual of filtered | residual of stabilized) into
+Step 2 scores each filter frame by frame and after stabilization at its own
+blend weight (`TEST_ALPHA` in `wdm/pairs.py`); `--alphas 0.5 0.4 0.3 0.2`
+reports several at once. To check it by eye, `python scripts/inspect_flicker.py
+--video <one video>` writes a slow mp4 and a PNG per filter (source | filtered
+| stabilized | residual of filtered | residual of stabilized) into
 `artifacts/inspect/<video name>/`, and prints sanity checks of the metric on
-that clip.
+that clip. Look for lag: trails behind moving edges in the stabilized column.
+
+## Why the filters became a test set
+
+Training on (clip, filter(clip)) pairs would teach the model seven OpenCV looks
+and how to copy aligned local colour and texture, and real paintings never
+look like that. Rebuilding a clip from its own stripped version and a reference
+from the same source needs no stylized data at all, so every video and every
+painting is usable. What a self-supervised model can't learn alone is to
+*combine* a content from one source with a look from another: that's what the
+energy guidance does at sampling time. The filters keep one job they're
+uniquely good at: for a filter, the right output of "this clip in the style of
+this filtered frame" is known exactly, so they measure whether the style
+transfer is right and not only whether the statistics moved.
 
 ## The flicker metric, and why it's contrast-normalized
 
@@ -76,79 +111,94 @@ means "as steady as the input".
 The raw ratio has a bias. Flow is never exact: a sub-pixel error δ leaves a
 residual of about (∇I · δ)², so any image with stronger gradients scores worse
 even when it's perfectly steady. Doubling the contrast of a steady clip pushed
-the raw ratio to 2.5 to 3.2 (it would be 4 without clipping at 0 and 255). So
-each error is divided by the mean gradient energy |∇I|² on the same pixels:
+the raw ratio to 3.5 on DAVIS. So each error is divided by the mean gradient
+energy |∇I|² on the same pixels:
 
     rel_warp = (E_out / G_out) / (E_src / G_src)
 
-That's a first-order correction, so it isn't exact. On synthetic pans
-(integer and sub-pixel steps), 2× contrast on a steady clip scored 1.02 to
-1.26, while fresh noise on every frame (σ = 8) scored 1.6 to 5.5. The gate is
-1.3, between the two: it passes "steady but punchier" and fails "redrawn every
-frame". The plan's original 1.1 would fail some steady clips.
+That's a first-order correction, so it isn't exact. 2× contrast on a steady
+clip scores 1.02 to 1.26, while fresh noise on every frame (σ = 8) scores 1.6
+to 5.5. The gate is 1.3, between the two: it passes "steady but punchier" and
+fails "redrawn every frame". The plan's original 1.1 would fail some steady
+clips. D_time in the energy is exactly this ratio minus one, clipped at zero.
 
 `check_targets.py` also prints a **floor**: the filter's first frame dragged
 along the source's motion (`flow.carry`). That clip is steady by construction,
-so its score is pure measurement error. On the smoke data the floor was
-0.2 to 0.4 for every filter, so a score of 25 is the filter, not the ruler.
+so its score is pure measurement error, 0.4 to 0.7 on DAVIS.
 
-## What the flicker gate found
+## Steady answers: stabilization along the flow
 
 On 12 DAVIS 2017 clips (40 random 8-frame windows), filtering frame by frame,
-only edge passes:
+only the edge-preserving filter passes. A filter that only averages is a smooth
+function of its input; filters with a hard decision inside amplify small
+changes: oil takes the argmax of a local histogram, kuwahara picks the calmest
+of four quadrants, poster snaps to the nearest palette colour, xdog thresholds,
+pencil switches strokes on and off. Sensor noise or a half-pixel shift flips
+the decision, and the output jumps.
 
-| filter | rel_warp | floor | verdict at 1.3 |
-|---|---|---|---|
-| edge | 1.05 | 0.41 | ok |
-| poster | 1.93 | 0.58 | fails |
-| xdog | 1.86 | 0.61 | fails |
-| stylize | 2.02 | 0.52 | fails |
-| kuwahara | 2.18 | 0.48 | fails |
-| pencil | 4.30 | 0.66 | fails |
-| oil | 8.99 | 0.57 | fails |
+So the answers are smoothed in time, along the motion (`wdm.flow.stabilize`):
 
-The metric's own sanity checks passed on these clips (2x contrast 1.03 to 1.12,
-fresh noise 1.9 to 4.3, carried source under 1), so this is the filters.
+    y_0 = x_0,    y_t = alpha * x_t + (1 - alpha) * warp(y_{t-1})   where the flow is trusted
 
-The pattern has a reason. A filter that only averages (edge-preserving
-smoothing) is a smooth function of its input: a small change in the frame makes
-a small change in the output. Filters with a hard decision inside amplify small
-changes: oil takes the argmax of a local intensity histogram, kuwahara picks
-the calmest of four quadrants, poster snaps each pixel to its nearest palette
-colour, xdog thresholds, and pencil switches strokes on and off. Sensor noise,
-compression or a half-pixel shift flips the decision, and the output jumps.
-The baseline inherits the same problem: it applies its chosen filter frame by
-frame.
+If the filter adds flicker that's independent from frame to frame, the
+frame-to-frame difference shrinks by alpha² / (2 - alpha): 1/6 at 0.5, 1/19 at
+0.3. The style survives because it's the same in every frame, so averaging
+keeps it. Where the forward-backward check fails (occlusions, new content) the
+frame is kept as it is, with a blurred mask so the switch leaves no seam, and
+the warp is bicubic so fine texture doesn't soften a little more every frame.
+Lower alpha lags more where the flow is wrong, so each filter gets the highest
+alpha that passes:
 
-## Taming the flicker: stabilization
+| filter | frame by frame | α = 0.5 | α = 0.4 | α = 0.3 | α = 0.2 | chosen α | style kept |
+|---|---|---|---|---|---|---|---|
+| stylize | 2.02 | 0.85 | 0.71 | 0.59 | 0.49 | 0.5 | 1.00 |
+| pencil | 4.30 | 1.59 | 1.25 | 0.97 | 0.75 | 0.4 | 0.99 |
+| edge | 1.05 | 0.58 | 0.51 | 0.45 | 0.39 | 0.5 | 1.03 |
+| oil | 8.99 | 3.15 | 2.30 | 1.59 | 1.03 | 0.2 | 0.94 |
+| kuwahara | 2.17 | 0.93 | 0.77 | 0.63 | 0.52 | 0.5 | 0.99 |
+| xdog | 1.86 | 0.90 | 0.77 | 0.66 | 0.58 | 0.5 | 0.96 |
+| poster | 1.93 | 0.86 | 0.73 | 0.62 | 0.53 | 0.5 | 1.13 |
 
-Dropping six of seven filters would leave almost no style variety, so the
-targets are smoothed in time instead, along the motion (`wdm.flow.stabilize`):
+"Style kept" projects the stabilized clip's Gabor statistics onto the
+direction from the source to the filtered clip: 1.0 means the whole style shift
+survives. At α = 0.5 the stabilized oil and pencil frames look like the same
+style by eye, slightly softer, with no ghosting; α = 0.4 and 0.2 still need a
+look for lag.
 
-    y_0 = x_0,    y_t = alpha * x_t + (1 - alpha) * warp(y_{t-1})
+## Flow-moved paintings
 
-x_t is the filtered frame, and warp moves the previous result onto frame t's
-grid with the source clip's optical flow. It's a first-order low-pass filter in
-time that follows each point as it moves, so it removes flicker without
-smearing moving content. Why it works: if the filter adds flicker n_t that is
-independent from frame to frame (variance s^2), the frame-to-frame difference of
-the raw output has variance 2 s^2, and after the filter
+Art pans give paintings, but only rigid camera moves. B2 clips give paintings
+that move like real footage: a painting crop is dragged along a real clip's
+backward flow (`wdm.flow.flow_move`). It's the same idea as `carry`, with one
+difference that matters for brush texture: `carry` resamples the previous frame
+at every step, and seven bilinear resamples blur it a little more each time.
+`flow_move` chains each pixel's track back to frame 0 (a smooth coordinate
+field, which interpolates without loss) and samples the painting once per
+frame. On a sub-pixel test pan, the last frame keeps about 90% of the first
+frame's gradient energy, against about 30% for `carry`. A margin of painting
+around the crop gives content entering the frame real pixels instead of a
+smeared border.
 
-    y_t - y_{t-1} = alpha * (x_t - y_{t-1})   ->   variance 2 s^2 * alpha^2 / (2 - alpha)
+## The energy terms
 
-so the flicker shrinks by alpha^2 / (2 - alpha): 1/6 at alpha 0.5, 1/19 at 0.3.
-The style survives because it's the same in every frame, so averaging keeps it;
-only the part that changes from frame to frame is averaged away.
+`wdm/energy.py` holds the three distances the Phase 4 sampler will follow. They
+are classical, so they're built and tested now:
 
-Two details keep it honest. Where the forward-backward check fails
-(occlusions, things entering the frame), the frame is kept as it is, with the
-mask blurred so the switch leaves no seam. And the warp is bicubic: the result
-is resampled again at every frame, and bilinear sampling would blur fine
-texture a little more each time. The cost of a smaller alpha is more lag where
-the flow is wrong, so alpha is the largest value that passes the gate.
+- **D_content**: squared distance between Π(E(strip(x))) and the input's
+  content tokens. It needs gradients through the frozen encoder
+  (`Encoder.encode_t`).
+- **D_style**: Lab sliced Wasserstein-1 to the reference's pixels, plus the
+  squared distance between Gabor texture statistics.
+- **D_time**: relu(contrast-corrected warp ratio − 1), with flows and masks
+  from the input, computed once (`time_reference`).
+
+Each term is divided by a fixed scale (a median measured on unguided samples
+in Phase 4; 1.0 until then). The torch twins (`strip_t`, `lab_t`, `gabor_t`,
+`warp_t`, `grad_energy_t`) are tested against their NumPy originals, and
+`torch.autograd.gradcheck` runs on the whole energy on a tiny clip.
 
 ## Not run yet
 
-`wdm/encoder.py`, `check_encoder.py`, `fit_pca.py` and `build_cache.py` need
-torch and haven't been run yet. The cache and PCA logic is tested with a fake
-encoder; the real hub model is first loaded in step 1.
+`check_encoder.py`, `fit_pca.py`, `build_cache.py` and `tests/test_energy.py`
+need torch. The cache, test-set and PCA logic is tested with a fake encoder;
+the real hub model is first loaded in step 1.

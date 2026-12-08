@@ -8,8 +8,11 @@ five panels per frame, into a folder named after the video
 
   source | filtered | stabilized | residual of filtered | residual of stabilized
 
-"Stabilized" is what training actually uses: the filtered clip after the
-flow-guided moving average (wdm.flow.stabilize, blend weight --alpha).
+"Stabilized" is what the filter test set's answers actually are: the filtered
+clip after the flow-guided moving average (wdm.flow.stabilize), with each filter's
+own blend weight (wdm.pairs.TEST_ALPHA), or --alpha for all of them. Lower
+alphas remove more flicker but lag more where the flow is wrong: look for
+trails behind moving edges.
 Residual = |out_t - warp(out_t+1)| on pixels the forward-backward check trusts,
 amplified x4 (untrusted pixels are painted blue). It's what the flicker score
 adds up: dark = steady, bright = changed between frames.
@@ -33,7 +36,7 @@ import numpy as np
 
 from wdm.filters import FILTER_NAMES, make_filter, sample_params
 from wdm.flow import backward_flows, carry, rel_warp, source_flows, stabilize, warp
-from wdm.pairs import STABILIZE_ALPHA
+from wdm.pairs import answer_alpha
 from wdm.video import read_video
 
 GAIN = 4.0
@@ -68,7 +71,8 @@ def main() -> None:
     p.add_argument("--out", default="artifacts/inspect", help="parent folder; files go in <out>/<video name>/")
     p.add_argument("--fps", type=float, default=2.0, help="playback speed of the mp4s (slow on purpose)")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--alpha", type=float, default=STABILIZE_ALPHA, help="stabilization blend weight (1 = off)")
+    p.add_argument("--alpha", type=float, default=None,
+                   help="one stabilization blend weight for every filter (default: each filter's own; 1 = off)")
     args = p.parse_args()
 
     frames, _ = read_video(args.video, max_frames=600)
@@ -93,12 +97,13 @@ def main() -> None:
     print(f"  source carried         normalized {rel_warp(carry(src[0], src), src, flows=flows):6.2f}"
           f"{'':15}expect: < 1\n")
 
-    print(f"{'filter':<10} {'filtered':>9} {'stabilized':>11} {'floor':>7}  params   (stabilized at alpha={args.alpha})")
+    print(f"{'filter':<10} {'filtered':>9} {'stabilized':>11} {'floor':>7} {'alpha':>6}  params")
     for name in FILTER_NAMES:
         params = sample_params(name, rng)
         f = make_filter(name, params, src)
         out = [f(x) for x in src]
-        stab = stabilize(out, src, args.alpha, back)
+        alpha = args.alpha if args.alpha is not None else answer_alpha(name)
+        stab = stabilize(out, src, alpha, back)
         r_out, r_stab = residuals(out, flows), residuals(stab, flows)
         blank = np.zeros_like(src[0])
         panels = [np.hstack([src[t], out[t], stab[t], r_out[t] if t < 7 else blank, r_stab[t] if t < 7 else blank])
@@ -106,7 +111,7 @@ def main() -> None:
         write(panels, out_dir / name, args.fps)
         shown = {k: round(v, 3) if isinstance(v, float) else v for k, v in params.items()}
         print(f"{name:<10} {rel_warp(out, src, flows=flows):>9.2f} {rel_warp(stab, src, flows=flows):>11.2f} "
-              f"{rel_warp(carry(out[0], src), src, flows=flows):>7.2f}  {shown}")
+              f"{rel_warp(carry(out[0], src), src, flows=flows):>7.2f} {alpha:>6}  {shown}")
     print(f"\nwrote {out_dir}/<filter>.mp4 and .png  "
           f"(panels: source | filtered | stabilized | residual of filtered | residual of stabilized)")
 

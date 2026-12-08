@@ -1,11 +1,11 @@
 """Gate check 3: fit the PCA and check how much token variance 384 dims keep. Needs torch.
 
   python scripts/fit_pca.py --videos data/videos --paintings data/paintings \
-      --pairs 500 --out artifacts/pca.npz
+      --clips 500 --out artifacts/pca.npz
 
-Encodes both the stripped source and the target of --pairs pairs (A, B and C
-mixed 40/20/40), so the projection is fitted on everything that will pass
-through it. 500 pairs is about 1M tokens.
+Encodes both the stripped input and the clip itself for --clips training clips (A, B1
+and B2 mixed 50/25/25), so the projection is fitted on everything that will pass
+through it. 500 clips is about 1M tokens.
 """
 
 import argparse
@@ -15,13 +15,13 @@ import _common
 
 from wdm.cache import accumulate_tokens
 from wdm.encoder import Encoder
-from wdm.pairs import iter_pairs
+from wdm.pairs import iter_training_clips
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     _common.add_data_args(p)
-    p.add_argument("--pairs", type=int, default=500)
+    p.add_argument("--clips", type=int, default=500)
     p.add_argument("--k", type=int, default=384)
     p.add_argument("--min-kept", type=float, default=0.95, help="gate: minimum share of variance the k dims must keep")
     p.add_argument("--batch", type=int, default=4)
@@ -29,10 +29,10 @@ def main() -> None:
     p.add_argument("--out", default="artifacts/pca.npz")
     args = p.parse_args()
     videos, paintings = _common.data_lists(args)
-    mix = (0.4, 0.2, 0.4) if paintings else (0.5, 0.0, 0.5)
 
-    acc = accumulate_tokens(Encoder(args.device), iter_pairs(videos, paintings, _common.rng(args), mix),
-                            args.pairs, args.batch)
+    acc = accumulate_tokens(Encoder(args.device),
+                            iter_training_clips(videos, paintings, _common.rng(args), _common.train_mix(paintings)),
+                            args.clips, args.batch)
     pca = acc.fit(args.k)
     print(f"tokens: {acc.n:,}")
     for k in (256, 384, 512):

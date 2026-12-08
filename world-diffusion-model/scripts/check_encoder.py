@@ -5,6 +5,9 @@
 Shape: 8 frames of 256x256 must give (1, 1024, 768).
 Order: tokens are (time, row, column). Changing only frames 6-7 (the last
 tubelet) must change the last 256 tokens the most.
+Gradients: guided sampling's content term backpropagates through the frozen
+encoder to the pixels (Encoder.encode_t), so the gradient at the input must be
+finite and non-zero. On a CPU this one backward pass takes a while.
 """
 
 import argparse
@@ -33,8 +36,16 @@ def main() -> None:
     print("mean token change per tubelet:", np.round(d, 3))
     order_ok = int(d.argmax()) == 3
 
+    torch = enc.torch
+    x = torch.from_numpy(np.stack(clip)).permute(3, 0, 1, 2)[None].float().div(255).requires_grad_(True)
+    enc.encode_t(x).pow(2).mean().backward()
+    g = x.grad
+    grad_ok = bool(torch.isfinite(g).all()) and float(g.abs().max()) > 0
+    print(f"input gradient: max |g| = {float(g.abs().max()):.3e}, finite = {bool(torch.isfinite(g).all())}")
+
     _common.verdict(shape_ok, "token shape")
     _common.verdict(order_ok, "token order (the last tubelet changed most)")
+    _common.verdict(grad_ok, "gradients reach the input pixels (needed by the content term)")
 
 
 if __name__ == "__main__":
