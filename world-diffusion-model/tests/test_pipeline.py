@@ -84,7 +84,7 @@ def test_make_test_c_gives_a_steady_known_answer():
     assert isinstance(c, FilterCase) and c.filter == "oil" and c.meta["alpha"] == TEST_ALPHA["oil"] == 0.2
     assert len(c.answer) == 8 and c.ref.shape == (256, 256, 3)
     assert not np.array_equal(c.answer[0], c.source[0])
-    assert answer_alpha("pencil") == 0.4 and answer_alpha("edge") == 0.5
+    assert answer_alpha("pencil") == 0.3 and answer_alpha("edge") == 0.5
     plain = make_test_c(clip, scene(256, seed=3), None, np.random.default_rng(3), names=["oil"])
     raw_oil = [__import__("cv2").xphoto.oilPainting(f, plain.meta["params"]["size"], plain.meta["params"]["ratio"])
                for f in clip]

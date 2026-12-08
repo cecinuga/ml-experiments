@@ -140,9 +140,10 @@ def recolour_clip(frames: list[np.ndarray], palette_img: np.ndarray) -> list[np.
 
 
 # Blend weight of the flow-guided moving average applied to each filter's answer.
-# Filtering frame by frame flickers; these are the highest values that pass the 1.3 gate
-# on 12 DAVIS clips (see check_targets.py). Every other filter uses DEFAULT_TEST_ALPHA.
-TEST_ALPHA = {"oil": 0.2, "pencil": 0.4}
+# Filtering frame by frame flickers; these are the highest values (in steps of 0.1) that
+# pass the 1.3 gate on 12 DAVIS clips (see check_targets.py): oil 1.18 at 0.2, pencil 1.01
+# at 0.3 (1.31 at 0.4). Every other filter passes at DEFAULT_TEST_ALPHA.
+TEST_ALPHA = {"oil": 0.2, "pencil": 0.3}
 DEFAULT_TEST_ALPHA = 0.5
 
 

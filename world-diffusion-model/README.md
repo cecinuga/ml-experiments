@@ -124,7 +124,7 @@ clips. D_time in the energy is exactly this ratio minus one, clipped at zero.
 
 `check_targets.py` also prints a **floor**: the filter's first frame dragged
 along the source's motion (`flow.carry`). That clip is steady by construction,
-so its score is pure measurement error, 0.4 to 0.7 on DAVIS.
+so its score is pure measurement error, about 0.4 to 0.6 on DAVIS.
 
 ## Steady answers: stabilization along the flow
 
@@ -151,19 +151,35 @@ alpha that passes:
 
 | filter | frame by frame | α = 0.5 | α = 0.4 | α = 0.3 | α = 0.2 | chosen α | style kept |
 |---|---|---|---|---|---|---|---|
-| stylize | 2.02 | 0.85 | 0.71 | 0.59 | 0.49 | 0.5 | 1.00 |
-| pencil | 4.30 | 1.59 | 1.25 | 0.97 | 0.75 | 0.4 | 0.99 |
-| edge | 1.05 | 0.58 | 0.51 | 0.45 | 0.39 | 0.5 | 1.03 |
-| oil | 8.99 | 3.15 | 2.30 | 1.59 | 1.03 | 0.2 | 0.94 |
-| kuwahara | 2.17 | 0.93 | 0.77 | 0.63 | 0.52 | 0.5 | 0.99 |
-| xdog | 1.86 | 0.90 | 0.77 | 0.66 | 0.58 | 0.5 | 0.96 |
-| poster | 1.93 | 0.86 | 0.73 | 0.62 | 0.53 | 0.5 | 1.13 |
+| stylize | 2.11 | 0.89 | 0.74 | 0.61 | 0.51 | 0.5 | 1.00 |
+| pencil | 4.58 | 1.67 | 1.31 | 1.01 | 0.78 | 0.3 | 0.99 |
+| edge | 1.04 | 0.55 | 0.48 | 0.41 | 0.35 | 0.5 | 1.02 |
+| oil | 9.64 | 3.40 | 2.51 | 1.76 | 1.18 | 0.2 | 0.96 |
+| kuwahara | 2.25 | 0.95 | 0.78 | 0.64 | 0.52 | 0.5 | 1.00 |
+| xdog | 1.92 | 0.90 | 0.77 | 0.66 | 0.57 | 0.5 | 0.97 |
+| poster | 2.01 | 0.87 | 0.72 | 0.61 | 0.51 | 0.5 | 1.09 |
 
 "Style kept" projects the stabilized clip's Gabor statistics onto the
 direction from the source to the filtered clip: 1.0 means the whole style shift
-survives. At α = 0.5 the stabilized oil and pencil frames look like the same
-style by eye, slightly softer, with no ghosting; α = 0.4 and 0.2 still need a
-look for lag.
+survives. 95% of pixels pass the visibility check on average.
+
+Lag, checked on two DAVIS clips (a camera pan following a car, and a train
+crossing a still frame): no trails behind moving edges for oil at 0.2 or pencil
+at 0.4. Lining up each stabilized frame's edges with its own filtered frame on
+the moving pixels, the best match is at 0 px shift in every frame (edge
+correlation 0.91 for pencil, 0.74 to 0.78 for oil). The same average without
+the flow, which is what lag looks like, scores 0.71 to 0.75 and 0.40 to 0.54.
+Oil gets softer, as expected from averaging about five frames. Pencil moved
+to 0.3 after that check (0.4 missed the gate by 0.01); oil at the even lower
+0.2 shows no lag.
+
+**Content entering the frame.** In a pan, new content has nothing to match in
+the previous frame: the warp can only copy the border into it, and near the
+border the forward and backward flows can still agree. Before `visible` also
+required the flow to land inside the other frame, oil at α = 0.2 grew a grey,
+streaked box at the edge where new scenery came in. Now those pixels are kept
+exactly as filtered, and the stabilization mask fades on the trusted side only,
+so a rejected pixel is never blended.
 
 ## Flow-moved paintings
 
