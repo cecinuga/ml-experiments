@@ -165,13 +165,13 @@ survives. 95% of pixels pass the visibility check on average.
 
 Lag, checked on two DAVIS clips (a camera pan following a car, and a train
 crossing a still frame): no trails behind moving edges for oil at 0.2 or pencil
-at 0.4. Lining up each stabilized frame's edges with its own filtered frame on
-the moving pixels, the best match is at 0 px shift in every frame (edge
-correlation 0.91 for pencil, 0.74 to 0.78 for oil). The same average without
-the flow, which is what lag looks like, scores 0.71 to 0.75 and 0.40 to 0.54.
-Oil gets softer, as expected from averaging about five frames. Pencil moved
-to 0.3 after that check (0.4 missed the gate by 0.01); oil at the even lower
-0.2 shows no lag.
+at 0.3. Lining up each stabilized frame's edges with its own filtered frame on
+the moving pixels, the best match is at 0 px shift in every frame, with edge
+correlation 0.87 to 0.89 for pencil and 0.74 to 0.78 for oil. The same average
+without the flow, which is what lag looks like, scores 0.56 to 0.63 and 0.40 to
+0.54. Lower alpha costs some texture, not position: pencil's hatching is a
+little smoother at 0.3 than at 0.4, and oil gets softer, as expected from
+averaging about five frames.
 
 **Content entering the frame.** In a pan, new content has nothing to match in
 the previous frame: the warp can only copy the border into it, and near the
