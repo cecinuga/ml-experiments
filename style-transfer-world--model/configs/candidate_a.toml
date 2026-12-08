@@ -1,0 +1,35 @@
+# Candidate A: frozen open-weight encoder + decoder trained here + closed-form transport.
+# Every key and its default is in stwm/config.py; override anything with --set key=value.
+
+[run]
+logdir = "runs"            # trainboard serve --logdir runs
+ckpt_dir = "checkpoints"
+seed = 0
+threads = 0                # 0 = all CPU cores
+device = "cpu"
+
+[data]
+# The world-diffusion-model folder's DAVIS clips are picked up if they exist.
+video_dirs = ["data/videos", "../world-diffusion-model/data/videos"]
+painting_dirs = ["data/paintings"]
+frame_size = 256           # cached frames: short side 256 px
+crop = 128                 # train on 128 px crops (convolutions then run at 480p)
+clip_len = 4
+painting_ratio = 0.3
+workers = 2
+
+[encoder]
+kind = "convnextv2"        # frozen, FCMAE self-supervised, no colour jitter in pretraining
+variant = "convnextv2_tiny.fcmae"
+stage = 1                  # keep stages 0-1: 192 channels at 1/8, 1.24M parameters
+
+[decoder]
+widths = [192, 128, 64, 32]
+blocks = [4, 2, 2, 0]
+steps = 20000              # about a day on a desktop CPU; the gates usually settle much earlier
+batch_clips = 8            # 8 clips x 4 frames = 32 frames per step
+lr = 1e-3
+noise_max = 0.3
+
+[transfer]
+alpha = 0.6                # 0 = input, 1 = full style; alpha = lambda / (1 + lambda)

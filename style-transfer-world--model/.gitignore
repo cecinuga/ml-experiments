@@ -1,0 +1,6 @@
+# Data, caches, checkpoints, dashboard runs and outputs: large and regenerable.
+data/
+cache/
+checkpoints/
+runs/
+outputs/
