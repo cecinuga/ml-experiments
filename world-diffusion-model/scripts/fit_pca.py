@@ -23,11 +23,7 @@ def main() -> None:
     _common.add_data_args(p)
     p.add_argument("--pairs", type=int, default=500)
     p.add_argument("--k", type=int, default=384)
-<<<<<<< HEAD
-    p.add_argument("--min-kept", type=float, default=0.95, help="gate threshold (my default)")
-=======
     p.add_argument("--min-kept", type=float, default=0.95, help="gate: minimum share of variance the k dims must keep")
->>>>>>> 2ad96ecd3012676a6b76d40a52de342f23d7d89f
     p.add_argument("--batch", type=int, default=4)
     p.add_argument("--device", default=None)
     p.add_argument("--out", default="artifacts/pca.npz")

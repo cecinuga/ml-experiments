@@ -3,7 +3,8 @@
   python scripts/inspect_flicker.py --video data/videos/some_clip.mp4 --out artifacts/inspect
 
 Takes one 8-frame clip and writes, for each filter, a slow mp4 and a PNG with
-four panels per frame:
+four panels per frame, into a folder named after the video
+(artifacts/inspect/some_clip/<filter>.mp4 and .png):
 
   source | filtered | residual of filtered | residual of carried
 
@@ -60,7 +61,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--video", required=True)
     p.add_argument("--start", type=int, default=None, help="first frame (default: middle of the video)")
-    p.add_argument("--out", default="artifacts/inspect")
+    p.add_argument("--out", default="artifacts/inspect", help="parent folder; files go in <out>/<video name>/")
     p.add_argument("--fps", type=float, default=2.0, help="playback speed of the mp4s (slow on purpose)")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
@@ -71,7 +72,7 @@ def main() -> None:
     start = args.start if args.start is not None else (len(frames) - 8) // 2
     src = frames[start:start + 8]
     flows = source_flows(src)
-    out_dir = Path(args.out)
+    out_dir = Path(args.out) / Path(args.video).stem
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
 

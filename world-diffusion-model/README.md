@@ -1,16 +1,10 @@
 # world-diffusion-model, Phase 1: the classical toolkit
 
 Video style transfer as a diffusion model in the latent space of a frozen JEPA
-<<<<<<< HEAD
-world model (V-JEPA 2.1 ViT-B). Not autoregressive, not an LLM. The plan for
-this phase is the doc
-[Phase 1: Build the classical toolkit](https://claude.ai/artifact/TEUY1p8wSJW5yptNQiAEcM).
-=======
 world model (V-JEPA 2.1 ViT-B). Not autoregressive, not an LLM. The project
 runs in six phases: (1) this classical toolkit, (2) a decoder from tokens back
 to pixels, (3) a content-only denoiser, (4) style conditioning, (5) temporal
 consistency, (6) evaluation and ablations.
->>>>>>> 2ad96ecd3012676a6b76d40a52de342f23d7d89f
 
 Phase 1 trains nothing. It builds everything the later phases lean on:
 
@@ -65,8 +59,9 @@ A filter that fails step 2 gets dropped from `FILTER_NAMES` or has its range
 narrowed in `sample_params`, then step 2 runs again.
 
 To check step 2 by eye, `python scripts/inspect_flicker.py --video <one video>`
-writes a slow mp4 per filter (source | filtered | residual | residual of a
-steady copy) and prints sanity checks of the metric on that clip.
+writes a slow mp4 and a PNG per filter (source | filtered | residual | residual
+of a steady copy) into `artifacts/inspect/<video name>/`, and prints sanity
+checks of the metric on that clip.
 
 ## The flicker metric, and why it's contrast-normalized
 
@@ -121,16 +116,8 @@ narrow their ranges toward the smooth end. The baseline inherits the same
 problem: it applies its chosen filter frame by frame, so it flickers whenever
 it picks one of these.
 
-<<<<<<< HEAD
-## Not tested here
-
-`wdm/encoder.py`, `check_encoder.py`, `fit_pca.py` and `build_cache.py` need
-torch, which this environment couldn't install. The cache and PCA logic is
-tested with a fake encoder; the real hub model is first loaded in step 1.
-=======
 ## Not run yet
 
 `wdm/encoder.py`, `check_encoder.py`, `fit_pca.py` and `build_cache.py` need
 torch and haven't been run yet. The cache and PCA logic is tested with a fake
 encoder; the real hub model is first loaded in step 1.
->>>>>>> 2ad96ecd3012676a6b76d40a52de342f23d7d89f
