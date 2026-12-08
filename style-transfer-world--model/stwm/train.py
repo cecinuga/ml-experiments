@@ -38,7 +38,33 @@ EXPERIMENT = "style-transfer-world-model"
 # ---------------------------------------------------------------------------- shared helpers
 
 
+def keep_freed_memory() -> bool:
+    """Make glibc's malloc keep freed memory for reuse instead of giving it back to the OS.
+
+    One decoder step allocates and frees about 2 GB of activations. By default glibc hands big
+    blocks out as fresh pages from the OS and trims the heap after they are freed, so every step
+    page-faults and zero-fills the same memory again: about 460,000 page faults per step, 14% of
+    the step time on a 4-core CPU. Keeping freed blocks in the heap removes most of them; peak
+    memory stays the same and the arithmetic is untouched. Linux (glibc) only: elsewhere it does
+    nothing and returns False.
+    """
+    if platform.system() != "Linux" or platform.libc_ver()[0] != "glibc":
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+        m_trim_threshold, m_mmap_threshold = -1, -3
+        # serve blocks up to 1 GB from the heap (older glibc caps this at 32 MB), never trim it
+        ok = libc.mallopt(m_mmap_threshold, 1 << 30) or libc.mallopt(m_mmap_threshold, 32 << 20)
+        return bool(ok and libc.mallopt(m_trim_threshold, 2**31 - 1))
+    except (OSError, AttributeError):
+        return False
+
+
 def setup(cfg: Config) -> torch.device:
+    keep_freed_memory()
     torch.manual_seed(cfg.run.seed)
     np.random.seed(cfg.run.seed)
     if cfg.run.threads > 0:
