@@ -2,7 +2,7 @@ import itertools
 
 import numpy as np
 import pytest
-from conftest import scene
+from conftest import moving_clip, scene
 
 from wdm.baseline import GRID, classical_baseline, score
 from wdm.cache import accumulate_tokens, load_sample, load_test_case, write_cache, write_test_set
@@ -42,10 +42,13 @@ def test_clip_b1_and_b2(clip):
     rng = np.random.default_rng(0)
     b1 = make_clip_b1(scene(700), rng)
     assert b1.kind == "B1" and len(b1.frames) == 8 and _strip_in_range(b1)
-    b2 = make_clip_b2(scene(700, seed=2), clip, rng)
+    # a sub-pixel pan: on an integer pan the source's own warp error is almost 0, so any
+    # interpolation in the painting would dominate the ratio
+    src = moving_clip(dx=1.5, dy=0.5)
+    b2 = make_clip_b2(scene(700, seed=2), src, rng)
     assert b2.kind == "B2" and len(b2.frames) == 8 and b2.ref.shape == (256, 256, 3)
-    assert rel_warp(b2.frames, clip) < 1.3                          # it moves the way the clip moves
-    assert not np.array_equal(b2.frames[0], clip[0])                # but it shows the painting
+    assert rel_warp(b2.frames, src) < 1.3                           # it moves the way the clip moves
+    assert not np.array_equal(b2.frames[0], src[0])                 # but it shows the painting
     assert b1.strip != b2.strip                                     # one strip draw per clip
 
 
@@ -75,7 +78,6 @@ def test_iter_training_clips_falls_back_to_b2_on_short_videos(data_dirs):
 # ---------- the filter test set: known answers, never trained on ----------
 
 def test_make_test_c_gives_a_steady_known_answer():
-    from conftest import moving_clip
     clip = moving_clip(dx=1.5, dy=0.5)
     rng = np.random.default_rng(3)
     c = make_test_c(clip, scene(256, seed=3), scene(300, seed=4), rng, names=["oil"])

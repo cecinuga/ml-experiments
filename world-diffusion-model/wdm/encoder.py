@@ -9,11 +9,18 @@ them, for the content term of guided sampling (wdm.energy.d_content).
 """
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 
 HUB_REPO = "facebookresearch/vjepa2"
 HUB_NAME = "vjepa2_1_vit_base_384"
+# Where the hub entries' weights live. The hub code in facebookresearch/vjepa2 currently
+# points its downloads at http://localhost:8300 (a testing setting left in upstream), so
+# the checkpoint is fetched from Meta's server into torch.hub's cache first; torch.hub then
+# finds it there by file name and never asks localhost.
+CHECKPOINT_BASE = "https://dl.fbaipublicfiles.com/vjepa2"
+CHECKPOINTS = {"vjepa2_1_vit_base_384": "vjepa2_1_vitb_dist_vitG_384.pt"}   # about 1.7 GB
 # ImageNet statistics, as in the repo's video transforms.
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
@@ -27,6 +34,7 @@ class Encoder:
         self.torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if model is None:
+            ensure_checkpoint(hub_name)
             m = torch.hub.load(hub_repo, hub_name)
             # Some hub entries return (encoder, predictor): keep the encoder only.
             model = m[0] if isinstance(m, (tuple, list)) else m
@@ -60,6 +68,22 @@ class Encoder:
     def image(self, img: np.ndarray) -> np.ndarray:
         """A still image as a static 2-frame clip, so its tokens share the video distribution."""
         return self([[img, img]])[0]
+
+
+def ensure_checkpoint(hub_name: str) -> Path | None:
+    """Download the hub entry's checkpoint into torch.hub's cache if it isn't there yet.
+    Returns its path, or None for an entry not listed in CHECKPOINTS."""
+    import torch
+
+    name = CHECKPOINTS.get(hub_name)
+    if name is None:
+        return None
+    path = Path(torch.hub.get_dir()) / "checkpoints" / name
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"downloading {name} from {CHECKPOINT_BASE} into {path.parent} (about 1.7 GB, once)")
+        torch.hub.download_url_to_file(f"{CHECKPOINT_BASE}/{name}", str(path), progress=True)
+    return path
 
 
 def expected_tokens(T: int, size: int = 256, patch: int = 16, tubelet: int = 2) -> int:

@@ -37,12 +37,19 @@ def visible(f_ab: np.ndarray, f_ba: np.ndarray) -> np.ndarray:
     """Forward-backward consistency check (Sundaram et al. 2010, as in Ruder et al. 2016).
 
     A pixel of a is visible in b when the forward flow and the backward flow
-    sampled where it lands cancel out. Returns a boolean (H, W) mask.
+    sampled where it lands cancel out, and when it lands inside b at all. The
+    second test matters when the camera pans: content entering the frame has no
+    source in b, the warp can only copy b's border into it, and near the border
+    the two flows can still agree. Returns a boolean (H, W) mask.
     """
     back = warp(f_ba, f_ab)
     lhs = ((f_ab + back) ** 2).sum(-1)
     rhs = 0.01 * ((f_ab ** 2).sum(-1) + (back ** 2).sum(-1)) + 0.5
-    return lhs < rhs
+    H, W = f_ab.shape[:2]
+    gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    x, y = gx + f_ab[..., 0], gy + f_ab[..., 1]
+    inside = (x >= 0) & (x <= W - 1) & (y >= 0) & (y <= H - 1)
+    return (lhs < rhs) & inside
 
 
 def source_flows(src: Sequence[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -150,14 +157,16 @@ def flow_move(canvas: np.ndarray, src: Sequence[np.ndarray], margin: int = 0) ->
 def backward_flows(src: Sequence[np.ndarray], soften: float = 2.0) -> list[tuple[np.ndarray, np.ndarray]]:
     """For t = 1..T-1: (flow from frame t back to t-1, soft trust mask on frame t's grid).
 
-    The mask is the forward-backward check, blurred by `soften` pixels so that
-    blending switches on and off smoothly instead of leaving a seam.
+    The mask is the forward-backward check, faded over about `soften` pixels so that
+    blending switches on and off smoothly instead of leaving a seam. The fade happens
+    on the trusted side only (blurred mask times the hard mask): a pixel the check
+    rejects is never blended, however close it is to trusted ones.
     """
     out = []
     for t in range(1, len(src)):
         f_back, f_fwd = flow(src[t], src[t - 1]), flow(src[t - 1], src[t])
         m = visible(f_back, f_fwd).astype(np.float32)
-        out.append((f_back, cv2.GaussianBlur(m, (0, 0), soften) if soften > 0 else m))
+        out.append((f_back, cv2.GaussianBlur(m, (0, 0), soften) * m if soften > 0 else m))
     return out
 
 

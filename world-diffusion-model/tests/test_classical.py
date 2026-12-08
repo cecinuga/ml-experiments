@@ -115,6 +115,19 @@ def test_visible_mostly_true_for_a_pan(clip):
     assert visible(f_ab, f_ba).mean() > 0.8
 
 
+def test_content_entering_the_frame_is_not_visible():
+    src = moving_clip(dx=6.0, dy=0.0)              # content moves 6 px left per frame
+    f_ab, f_ba = flow(src[0], src[1]), flow(src[1], src[0])
+    m = visible(f_ab, f_ba)
+    assert not m[:, :5].any()                      # lands left of frame 1: nothing there to match
+    assert m[16:-16, 16:-16].mean() > 0.95
+    # frame 1's right edge is new content: stabilize must keep it as it is
+    noisy = [np.clip(f + np.random.default_rng(t).normal(0, 8, f.shape), 0, 255).astype(np.uint8)
+             for t, f in enumerate(src)]
+    out = stabilize(noisy, src, 0.2)
+    assert np.array_equal(out[1][:, -5:], noisy[1][:, -5:])
+
+
 def test_rel_warp_is_one_on_the_source_and_high_on_flicker(clip):
     assert rel_warp(clip, clip) == pytest.approx(1.0)
     rng = np.random.default_rng(0)
