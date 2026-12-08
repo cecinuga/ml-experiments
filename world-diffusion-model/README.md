@@ -40,6 +40,11 @@ Data: put content videos in `data/videos/` and painting images in
 `data/paintings/` (any nesting; mp4/avi/mov/mkv/webm, jpg/png/webp). Keep
 held-out ones in `data/eval/`.
 
+To start without your own footage, `python scripts/get_davis.py` puts 12 calm
+clips from the DAVIS 2017 dataset in `data/videos/`. It fetches only those
+clips' bytes from the zip with HTTP range requests, a few MB each, and stores
+them as MJPG `.avi` so that no video codec adds flicker of its own.
+
 | Step | Command | Needs | Gate |
 |---|---|---|---|
 | 0 | `pytest` | CPU | 32 tests pass |
