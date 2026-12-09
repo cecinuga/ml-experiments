@@ -26,7 +26,7 @@ stage = 1                  # keep stages 0-1: 192 channels at 1/8, 1.24M paramet
 [decoder]
 widths = [192, 128, 64, 32]
 blocks = [4, 2, 2, 0]
-steps = 20000              # about a day on a desktop CPU; the gates usually settle much earlier
+steps = 20000              # about 8 to 11 hours on a 4-core CPU (README, Cost)
 batch_clips = 8            # 8 clips x 4 frames = 32 frames per step
 lr = 1e-3
 noise_max = 0.3

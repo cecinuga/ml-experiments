@@ -170,16 +170,17 @@ held-out painting by the decoder as it is at that moment.
 
 ## Cost
 
-Measured on a 4-core cloud CPU (no GPU): about 11 frames per second of training at 128 px
-crops, i.e. ~2.8 s per step of 32 frames, so the default 20,000 steps take about 15-16 hours.
-Most of the time is the decoder's pointwise convolutions. The gates are re-checked at every
-validation pass, so you can tell early whether a run is on track; the dashboard shows the time
-left. At inference, each frame goes through the encoder twice (once for the clip statistics,
+Measured on a 4-core cloud CPU (no GPU) with the default configuration: 1.4 to 2.0 s per
+training step of 32 frames at 128 px crops (the range is the load of the shared machine), so
+the default 20,000 steps take about 8 to 11 hours. About half of each step is the backward
+pass, mostly through the decoder's convolutions and through the frozen encoder for the
+perceptual term. The gates are re-checked at every validation pass, so you can tell early
+whether a run is on track; the dashboard shows the time left. At inference, each frame goes through the encoder twice (once for the clip statistics,
 once for the transfer) and the decoder once.
 
-Memory: about 4.7 GB of RAM for training at the defaults (measured process memory, 8 clips
-of 4 frames per step). Most of it is activations kept for the backward pass, so
-`--set decoder.batch_clips=4` roughly halves it.
+Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
+8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
+`--set decoder.batch_clips=4` brings it to about 2.6 GB (and each step to about half the time).
 
 ## What is still open
 
