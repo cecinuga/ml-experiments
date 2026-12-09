@@ -90,6 +90,7 @@ def main() -> None:
             continue
         start = int(rng.integers(0, len(frames) - 7))
         src = frames[start:start + 8]
+        del frames                                     # keep only the clip, not the whole video
         flows, back = source_flows(src), backward_flows(src)
         visible_share.append(np.mean([m.mean() for _, m in flows]))
         g_src = clip_gabor(src)

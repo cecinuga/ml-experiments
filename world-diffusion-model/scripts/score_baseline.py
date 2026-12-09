@@ -40,8 +40,10 @@ def painting_cases(videos, paintings, rng, n, T=8):
         if len(frames) < T:
             continue
         start = int(rng.integers(0, len(frames) - T + 1))
+        clip = frames[start:start + T]
+        del frames                                     # the generator waits at yield: don't hold the video
         painting = read_image(paintings[int(rng.integers(len(paintings)))], max_side=1024)
-        yield frames[start:start + T], painting_ref(painting, rng)
+        yield clip, painting_ref(painting, rng)
         done += 1
 
 

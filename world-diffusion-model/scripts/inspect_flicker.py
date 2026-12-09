@@ -80,6 +80,7 @@ def main() -> None:
         raise SystemExit(f"need at least 8 frames, got {len(frames)}")
     start = args.start if args.start is not None else (len(frames) - 8) // 2
     src = frames[start:start + 8]
+    del frames                                         # keep only the clip, not the whole video
     flows, back = source_flows(src), backward_flows(src)
     out_dir = Path(args.out) / Path(args.video).stem
     out_dir.mkdir(parents=True, exist_ok=True)
