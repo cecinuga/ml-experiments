@@ -32,7 +32,8 @@ cd style-transfer-world--model
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, the dashboard
 
 # data: a few DAVIS clips and a few hundred public-domain paintings
-uv run scripts/get_davis.py                  # -> data/videos (skip if ../world-diffusion-model/data/videos exists)
+uv run scripts/get_davis.py                  # 12 calm clips -> data/videos (skip if ../world-diffusion-model/data/videos exists)
+uv run scripts/get_davis.py --count 40       # or more: the 12 calm clips first, then A to Z (90 in total)
 uv run scripts/get_paintings.py --count 600  # -> data/paintings (or drop your own images there)
 
 # the dashboard, in a second terminal (build the UI once: see ../training-dashboard/README.md)
