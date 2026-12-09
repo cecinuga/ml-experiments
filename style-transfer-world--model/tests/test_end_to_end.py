@@ -1,4 +1,4 @@
-"""The whole Candidate A path on synthetic data in a few seconds: train D briefly, then stylise."""
+"""The whole STWM path on synthetic data in a few seconds: train D briefly, then stylise."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from stwm.config import load_config
-from stwm.pipeline import CandidateA
+from stwm.pipeline import STWM
 from stwm.train import train_decoder, train_dynamics, train_jepa
 
 ROOT = Path(__file__).resolve().parents[1]  # configs/ is read relative to the project folder
@@ -32,7 +32,7 @@ def test_decoder_stage_then_stylize(tmp_path, monkeypatch):
     assert any(m["name"] == "D decoder" and m["trainable_params"] > 0 for m in meta["models"])
     assert (run_dir / "media").iterdir()
 
-    model = CandidateA.from_checkpoint(best)
+    model = STWM.from_checkpoint(best)
     rng = np.random.default_rng(0)
     frames = (rng.random((5, 70, 90, 3)) * 255).astype(np.uint8)
     style = (rng.random((64, 64, 3)) * 255).astype(np.uint8)

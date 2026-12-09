@@ -1,4 +1,4 @@
-"""Candidate A end to end: encode -> clip-level Gaussian transport -> causal decode -> Lab colour finish.
+"""STWM end to end: encode -> clip-level Gaussian transport -> causal decode -> Lab colour finish.
 
     frames ──E──> s_t ──standardise──> z_t ──T_alpha──> z'_t ──D (causal)──> frames' ──MKL(beta)──> output
     style  ──E──> s   ──standardise──> z (cloud) ─┘ (fits the map, once per clip)
@@ -62,8 +62,8 @@ class StylizeResult:
     info: dict = field(default_factory=dict)
 
 
-class CandidateA:
-    """Candidate A at inference: the frozen encoder, its latent statistics and the trained decoder."""
+class STWM:
+    """STWM at inference: the frozen encoder, its latent statistics and the trained decoder."""
 
     def __init__(self, encoder: Encoder, stats: LatentStats, decoder: CausalDecoder, device: str = "cpu"):
         self.E, self.stats, self.D = encoder.to(device).eval(), stats.to(device), decoder.to(device).eval()
@@ -71,7 +71,7 @@ class CandidateA:
         self.stride = encoder.info.stride
 
     @classmethod
-    def from_checkpoint(cls, path: str | Path, device: str = "cpu") -> "CandidateA":
+    def from_checkpoint(cls, path: str | Path, device: str = "cpu") -> "STWM":
         """Rebuild the model from a checkpoint of the decoder stage."""
         ck = torch.load(path, map_location="cpu", weights_only=False)
         enc = build_encoder(**ck["encoder_spec"])

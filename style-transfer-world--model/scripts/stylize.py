@@ -1,4 +1,4 @@
-"""Stylise a video with Candidate A: one style image, one knob.
+"""Stylise a video with STWM: one style image, one knob.
 
   uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/starry.jpg
   uv run scripts/stylize.py --video ... --style ... --alpha 0.8          # stronger style
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stwm.data import read_image, read_video, write_image, write_video  # noqa: E402
 from stwm.metrics import transfer_scores  # noqa: E402
-from stwm.pipeline import CandidateA, crop_to_multiple  # noqa: E402
+from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
 from stwm.train import grid_image  # noqa: E402
 from stwm.transfer import lam_to_alpha, rho_to_alpha  # noqa: E402
 
@@ -48,7 +48,7 @@ def main() -> None:
     a = p.parse_args()
 
     alphas = a.sweep or [lam_to_alpha(a.lam) if a.lam is not None else rho_to_alpha(a.rho) if a.rho is not None else a.alpha]
-    model = CandidateA.from_checkpoint(a.ckpt, a.device)
+    model = STWM.from_checkpoint(a.ckpt, a.device)
     frames, fps = read_video(a.video, short=a.size, max_frames=a.max_frames)
     src = crop_to_multiple(np.stack(frames), model.stride)
     style = read_image(a.style, short=a.style_size)

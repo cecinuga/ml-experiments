@@ -1,4 +1,4 @@
-# Candidate A: frozen open-weight encoder + decoder trained here + closed-form transport.
+# STWM: frozen open-weight encoder + decoder trained here + closed-form transport.
 # Every key and its default is in stwm/config.py; override anything with --set key=value.
 
 [run]

@@ -85,7 +85,7 @@ def edge_corr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def transfer_scores(out: np.ndarray, src: np.ndarray, style: np.ndarray) -> tuple[float, float, float]:
-    """Candidate A's checks on a stylised clip, all RGB uint8 with src the same size as out:
+    """STWM's checks on a stylised clip, all RGB uint8 with src the same size as out:
     (flicker relative to src, edges kept as the mean edge_corr of every 4th frame, colour distance closed)."""
     edges = float(np.mean([edge_corr(a, b) for a, b in zip(out[::4], src[::4])]))
     return rel_warp(list(out), list(src)), edges, colour_closed(out, src, style)

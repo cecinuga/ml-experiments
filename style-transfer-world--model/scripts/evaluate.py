@@ -1,4 +1,4 @@
-"""Check Candidate A against its gates and show the result in the dashboard.
+"""Check STWM against its gates and show the result in the dashboard.
 
   uv run scripts/evaluate.py --videos data/videos/davis-bear.avi data/videos/davis-boat.avi \
                              --styles data/paintings/a.jpg data/paintings/b.jpg
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stwm.config import load_config  # noqa: E402
 from stwm.data import read_image, read_video  # noqa: E402
 from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
-from stwm.pipeline import CandidateA, crop_to_multiple  # noqa: E402
+from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
 from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
 
 
@@ -32,7 +32,7 @@ def main() -> None:
     p.add_argument("--videos", nargs="*", default=None)
     p.add_argument("--styles", nargs="*", default=None)
     p.add_argument("--ckpt", default="checkpoints/decoder.pt")
-    p.add_argument("--config", default="configs/candidate_a.toml")
+    p.add_argument("--config", default="configs/stwm.toml")
     p.add_argument("--set", dest="overrides", action="append", default=[])
     p.add_argument("--alpha", type=float, default=None, help="default: transfer.alpha of the config")
     p.add_argument("--frames", type=int, default=48)
@@ -43,7 +43,7 @@ def main() -> None:
 
     from trainboard import Run
 
-    model = CandidateA.from_checkpoint(a.ckpt, cfg.run.device)
+    model = STWM.from_checkpoint(a.ckpt, cfg.run.device)
     if a.videos and a.styles:
         videos = [(Path(v).stem, crop_to_multiple(np.stack(read_video(v, short=a.size, max_frames=a.frames)[0]), 8))
                   for v in a.videos]
@@ -54,20 +54,20 @@ def main() -> None:
                   for v, lo, hi in split.val_videos[:3]]
         styles = [(s.stem, np.load(s)) for s in split.val_paintings[:3]]
 
-    with Run(cfg.run.logdir, name=cfg.run.name or "evaluate-candidate-a", experiment=EXPERIMENT,
+    with Run(cfg.run.logdir, name=cfg.run.name or "evaluate-stwm", experiment=EXPERIMENT,
              config={**cfg.to_dict(), "eval": {"ckpt": a.ckpt, "alpha": alpha, "videos": [v for v, _ in videos],
                                                "styles": [s for s, _ in styles]}},
-             description="Candidate A on held-out videos and styles: flicker, edges, reference swap.",
+             description="STWM on held-out videos and styles: flicker, edges, reference swap.",
              tags=["evaluate"]) as run:
         run.note("How to read this", "Each step is one (video, style) pair. The gates are the ones the design "
-                 "sets for Candidate A. Flicker 1.0 means as steady as the input; above 1.3 is visible. A failed "
+                 "sets for STWM. Flicker 1.0 means as steady as the input; above 1.3 is visible. A failed "
                  "reference swap means outputs do not depend on which style you give, i.e. no real transfer.")
         run.define_metric("eval/flicker", "Flicker relative to input", "Gate: at most 1.3.", goal="min",
-                          group="Candidate A", target=1.3, headline=True)
+                          group="STWM", target=1.3, headline=True)
         run.define_metric("eval/edges", "Edges kept", "Correlation of edge maps with the input. Gate: at least 0.5.",
-                          goal="max", group="Candidate A", target=0.5, headline=True)
+                          goal="max", group="STWM", target=0.5, headline=True)
         run.define_metric("eval/colour_closed", "Colour distance closed", "1 - SWD(output, style) / SWD(input, "
-                          "style) in Lab, after the colour finish.", goal="max", group="Candidate A")
+                          "style) in Lab, after the colour finish.", goal="max", group="STWM")
         run.start_stage("eval", total_steps=len(videos) * len(styles))
         outs: dict[tuple[int, int], np.ndarray] = {}
         flick, edges = [], []
