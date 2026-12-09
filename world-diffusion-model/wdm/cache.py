@@ -40,6 +40,18 @@ def _batched(it: Iterable, n: int):
         yield buf
 
 
+def _batches(items: Iterable, n: int, batch: int):
+    """Lists of up to `batch` items, cut so that together they hold the first n items.
+    Each list is drawn whole from `items` before it is cut, as the writers always did."""
+    done = 0
+    for group in _batched(items, batch):
+        group = group[: n - done]
+        yield group
+        done += len(group)
+        if done >= n:
+            return
+
+
 def content_clip(clip: TrainClip) -> list[np.ndarray]:
     """The content input: every frame through this clip's own strip setting."""
     return [strip(f, **clip.strip) for f in clip.frames]
@@ -54,14 +66,9 @@ def accumulate_tokens(encoder, clips: Iterable[TrainClip], n_clips: int, batch: 
                       dim: int = 768) -> PCAAccumulator:
     """Encode both the stripped input and the clip itself, for n_clips clips, into one accumulator."""
     acc = PCAAccumulator(dim)
-    done = 0
-    for group in _batched(clips, batch):
-        group = group[: n_clips - done]
+    for group in _batches(clips, n_clips, batch):
         _check_train(group)
         acc.add(encoder([content_clip(x) for x in group] + [x.frames for x in group]))
-        done += len(group)
-        if done >= n_clips:
-            break
     return acc
 
 
@@ -70,13 +77,11 @@ def write_cache(encoder, pca: PCA, clips: Iterable[TrainClip], n_clips: int, out
     """Encode, project and save n_clips training clips. Returns how many were written."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    i, written = start_index, 0
-    for group in _batched(clips, batch):
-        group = group[: n_clips - written]
+    i = start_index
+    for group in _batches(clips, n_clips, batch):
         _check_train(group)
         z = encoder([content_clip(x) for x in group] + [x.frames for x in group])
-        c, s = z[: len(group)], z[len(group):]
-        for x, ci, si in zip(group, c, s):
+        for x, ci, si in zip(group, z[: len(group)], z[len(group):]):
             buf, off = encode_jpegs(x.frames)
             np.savez(out / f"{i:07d}.npz",
                      c=pca.project(ci).astype(np.float16),
@@ -84,10 +89,7 @@ def write_cache(encoder, pca: PCA, clips: Iterable[TrainClip], n_clips: int, out
                      ref=x.ref, jpg=buf, off=off, kind=x.kind,
                      strip=json.dumps(x.strip), meta=json.dumps(x.meta, default=str))
             i += 1
-            written += 1
-        if written >= n_clips:
-            break
-    return written
+    return i - start_index
 
 
 def load_sample(path: str | Path) -> dict:
@@ -111,8 +113,7 @@ def write_test_set(cases: Iterable[FilterCase], n_cases: int, out_dir: str | Pat
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     written = 0
-    for group in _batched(cases, batch):
-        group = group[: n_cases - written]
+    for group in _batches(cases, n_cases, batch):
         if any(not isinstance(x, FilterCase) for x in group):
             raise TypeError("the test set takes FilterCase only")
         tokens = {}
@@ -125,8 +126,6 @@ def write_test_set(cases: Iterable[FilterCase], n_cases: int, out_dir: str | Pat
                                 answer=np.stack(x.answer), ref=x.ref, filter=x.filter,
                                 meta=json.dumps(x.meta, default=str), **extra)
             written += 1
-        if written >= n_cases:
-            break
     return written
 
 
