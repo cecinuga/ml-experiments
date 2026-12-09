@@ -13,7 +13,7 @@ import numpy as np
 
 from .color import lab_px, palette_lock
 from .filters import make_filter
-from .flow import rel_warp
+from .flow import rel_warp, source_flows
 from .metrics import clip_content_scores, gabor_distance, gabor_stats, swd
 
 # A fixed, deterministic grid: about 30 settings across the 7 filters.
@@ -51,14 +51,17 @@ def classical_baseline(source: Sequence[np.ndarray], ref: np.ndarray,
 
 
 def score(out: Sequence[np.ndarray], src: Sequence[np.ndarray], ref: np.ndarray) -> dict:
-    """Every Phase 1 metric for one stylized clip."""
+    """Every Phase 1 metric for one stylized clip. The source's flows are computed once
+    and shared by both flicker scores."""
     ref_lab = lab_px(ref)
     ssim_l, edge_f1 = clip_content_scores(list(out), list(src))
-    return {
+    scores = {
         "lab_swd": float(np.mean([swd(lab_px(f), ref_lab) for f in out])),
         "gabor_dist": gabor_distance(list(out), ref),
         "ssim_l": ssim_l,
         "edge_f1": edge_f1,
-        "rel_warp": rel_warp(list(out), list(src)),                 # contrast-normalized
-        "rel_warp_raw": rel_warp(list(out), list(src), normalize=False),
     }
+    flows = source_flows(list(src))
+    scores["rel_warp"] = rel_warp(list(out), list(src), flows=flows)          # contrast-normalized
+    scores["rel_warp_raw"] = rel_warp(list(out), list(src), normalize=False, flows=flows)
+    return scores
