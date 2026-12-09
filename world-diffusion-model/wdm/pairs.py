@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .color import mkl_apply, mkl_fit, to_float, to_uint8
+from .color import palette_lock
 from .filters import FILTER_NAMES, STRIP_DEFAULT, sample_filter, sample_strip
 from .flow import flow_move, stabilize
 from .video import read_image, read_video
@@ -133,10 +133,8 @@ def make_clip_b2(painting: np.ndarray, src: Sequence[np.ndarray], rng: np.random
 
 
 def recolour_clip(frames: list[np.ndarray], palette_img: np.ndarray) -> list[np.ndarray]:
-    """One MKL map for the whole clip toward palette_img's colours."""
-    src = np.concatenate([to_float(f).reshape(-1, 3) for f in frames])
-    fit = mkl_fit(src, to_float(palette_img).reshape(-1, 3))
-    return [to_uint8(mkl_apply(to_float(f), fit)) for f in frames]
+    """One MKL map for the whole clip toward palette_img's colours: the full palette lock."""
+    return palette_lock(frames, palette_img)
 
 
 # Blend weight of the flow-guided moving average applied to each filter's answer.
