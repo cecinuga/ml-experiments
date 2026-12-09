@@ -188,13 +188,14 @@ def stabilize(frames: Sequence[np.ndarray], src: Sequence[np.ndarray], alpha: fl
     if alpha >= 1:
         return list(frames)
     back = back if back is not None else backward_flows(src)
-    out = [np.asarray(frames[0], np.float32)]
+    as_u8 = np.asarray(frames[0]).dtype == np.uint8   # uint8 in, uint8 out, converted as we go
+    y = np.asarray(frames[0], np.float32)
+    out = [np.clip(np.rint(y), 0, 255).astype(np.uint8) if as_u8 else y]
     for t in range(1, len(frames)):
         x = np.asarray(frames[t], np.float32)
         f_back, m = back[t - 1]
         w = (1 - alpha) * m
         w = w[..., None] if x.ndim == 3 else w
-        out.append((1 - w) * x + w * warp(out[-1], f_back, cv2.INTER_CUBIC))
-    if np.asarray(frames[0]).dtype == np.uint8:
-        return [np.clip(np.rint(y), 0, 255).astype(np.uint8) for y in out]
+        y = (1 - w) * x + w * warp(y, f_back, cv2.INTER_CUBIC)
+        out.append(np.clip(np.rint(y), 0, 255).astype(np.uint8) if as_u8 else y)
     return out
