@@ -90,6 +90,7 @@ export function niceTicks(min: number, max: number, count = 5): number[] {
   return ticks;
 }
 
+/** The axis range widened to round values (1, 2 or 5 times a power of ten). */
 export function niceDomain(min: number, max: number, count = 5): [number, number] {
   if (min === max) {
     const pad = Math.abs(min) * 0.1 || 1;

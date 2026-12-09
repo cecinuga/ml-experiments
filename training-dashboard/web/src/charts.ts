@@ -28,6 +28,7 @@ export interface ChartSpec {
   headline: boolean;
 }
 
+/** Definition of a metric the run never described, grouped by its name's prefix ("val/psnr" -> "val"). */
 export const DEFAULT_DEF = (name: string): MetricDef => ({
   name,
   title: name,
@@ -120,6 +121,7 @@ export function runLabel(run: RunData, runs: RunData[]): string {
   return `${name} · ${t}`;
 }
 
+/** One series per (run, metric) of a chart: only the chosen stage, on the chosen x axis, smoothed. */
 export function buildSeries(spec: ChartSpec, runs: RunData[], defs: Map<string, MetricDef>, opt: ChartOptions): ChartSeries[] {
   const out: ChartSeries[] = [];
   const comparing = runs.length > 1;

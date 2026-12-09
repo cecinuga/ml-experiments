@@ -91,6 +91,7 @@ export function GatesView({ run }: { run: RunData }) {
 
 // ---------------------------------------------------------------- hyperparameters
 
+/** Nested config as dotted keys: {a: {b: 1}} -> [["a.b", 1]]. */
 function flatten(obj: unknown, prefix = "", out: [string, unknown][] = []): [string, unknown][] {
   if (obj && typeof obj === "object" && !Array.isArray(obj)) {
     for (const [k, v] of Object.entries(obj as Record<string, unknown>)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
@@ -107,6 +108,7 @@ function show(v: unknown): string {
   return JSON.stringify(v);
 }
 
+/** Hyperparameters of one or more runs side by side: searchable, optionally only the keys that differ. */
 export function ConfigView({ runs }: { runs: RunData[] }) {
   const [q, setQ] = useState("");
   const [onlyDiff, setOnlyDiff] = useState(false);

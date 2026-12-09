@@ -23,21 +23,19 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .nn import LayerNorm2d
+from .nn import ConvNeXtBlock, LayerNorm2d
 
 
-class TemporalBlock(nn.Module):
+class TemporalBlock(ConvNeXtBlock):
+    """A ConvNeXt block whose pointwise layers also read the previous frame's depthwise features."""
+
     def __init__(self, dim: int, expand: int = 2, temporal: bool = True, layer_scale: float = 1e-2, kernel: int = 7):
-        super().__init__()
+        super().__init__(dim, expand, layer_scale, kernel, cin=2 * dim if temporal else dim)
         self.temporal = temporal
-        cin = 2 * dim if temporal else dim
-        self.dw = nn.Conv2d(dim, dim, kernel, padding=kernel // 2, groups=dim, padding_mode="reflect")
-        self.norm = LayerNorm2d(cin)
-        self.pw1 = nn.Conv2d(cin, expand * dim, 1)
-        self.pw2 = nn.Conv2d(expand * dim, dim, 1)
-        self.gamma = nn.Parameter(torch.full((dim,), layer_scale))
 
     def forward(self, x: torch.Tensor, prev: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
+        """x: this frame's features; prev: the previous frame's h (None on the first frame).
+        Returns the block's output and h, the state the next frame reads."""
         h = self.dw(x)
         u = torch.cat([h, h if prev is None else prev], 1) if self.temporal else h
         y = self.pw2(F.gelu(self.pw1(self.norm(u))))
@@ -76,12 +74,10 @@ class CausalDecoder(nn.Module):
         """Decode one frame. state: the previous frame's per-block features (None for the first frame)."""
         x = self.inp(z)
         new_state: list[torch.Tensor] = []
-        k = 0
         for i, stage in enumerate(self.stages):
             for block in stage:
-                x, h = block(x, None if state is None else state[k])
+                x, h = block(x, None if state is None else state[len(new_state)])
                 new_state.append(h)
-                k += 1
             if i < 3:
                 up = self.ups[i]
                 x = F.interpolate(up["pw"](x), scale_factor=2, mode="bilinear", align_corners=False)

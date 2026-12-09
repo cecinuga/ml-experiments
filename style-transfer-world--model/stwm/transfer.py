@@ -33,14 +33,17 @@ import torch
 
 
 def lam_to_alpha(lam: float) -> float:
+    """The trade-off weight lambda of L_v + lambda L_s -> the position alpha on the transport path."""
     return lam / (1.0 + lam)
 
 
 def rho_to_alpha(rho: float) -> float:
+    """The share rho of the (squared) style distance to close -> alpha."""
     return 1.0 - math.sqrt(max(0.0, 1.0 - rho))
 
 
 def _sym_sqrt(S: torch.Tensor, inverse: bool = False, floor: float = 1e-10) -> torch.Tensor:
+    """S^1/2 (or S^-1/2) of a symmetric PSD matrix, eigenvalues floored for stability."""
     w, V = torch.linalg.eigh(S)
     w = w.clamp_min(floor)
     d = w.rsqrt() if inverse else w.sqrt()
@@ -112,21 +115,21 @@ def fit_ot(content: torch.Tensor, style: torch.Tensor, eps: float = 1e-3) -> Gau
 # ---------------------------------------------------------------------------- colour
 
 
-def rgb_to_lab(rgb: np.ndarray) -> np.ndarray:
-    """float RGB in [0, 1], (..., 3) -> Lab (L in [0, 100])."""
+def _cvt(x: np.ndarray, code: str) -> np.ndarray:
+    """An OpenCV colour conversion (cv2.<code>) on float32 pixels of any shape (..., 3)."""
     import cv2
 
-    shape = rgb.shape
-    lab = cv2.cvtColor(rgb.reshape(-1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)
-    return lab.reshape(shape)
+    return cv2.cvtColor(x.reshape(-1, 1, 3).astype(np.float32), getattr(cv2, code)).reshape(x.shape)
+
+
+def rgb_to_lab(rgb: np.ndarray) -> np.ndarray:
+    """float RGB in [0, 1], (..., 3) -> Lab (L in [0, 100])."""
+    return _cvt(rgb, "COLOR_RGB2LAB")
 
 
 def lab_to_rgb(lab: np.ndarray) -> np.ndarray:
-    import cv2
-
-    shape = lab.shape
-    rgb = cv2.cvtColor(lab.reshape(-1, 1, 3).astype(np.float32), cv2.COLOR_LAB2RGB)
-    return np.clip(rgb.reshape(shape), 0, 1)
+    """Lab (..., 3) -> float RGB, clipped to [0, 1]."""
+    return np.clip(_cvt(lab, "COLOR_LAB2RGB"), 0, 1)
 
 
 def mkl_colour(frames: np.ndarray, style: np.ndarray, beta: float = 1.0, eps: float = 1e-4) -> np.ndarray:

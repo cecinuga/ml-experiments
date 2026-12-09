@@ -136,6 +136,7 @@ class Config:
 
 
 def _merge(obj: Any, values: dict[str, Any], where: str = "") -> None:
+    """Write a nested dict onto a config dataclass, section by section; unknown keys raise."""
     for k, v in values.items():
         if not hasattr(obj, k):
             raise KeyError(f"unknown config key {where}{k}")
@@ -149,6 +150,7 @@ def _merge(obj: Any, values: dict[str, Any], where: str = "") -> None:
 
 
 def _coerce(v: Any, cur: Any, key: str) -> Any:
+    """Convert a TOML or --set value to the type of the field's current value."""
     if isinstance(cur, bool):
         if isinstance(v, str):
             return v.lower() in ("1", "true", "yes", "on")
@@ -163,6 +165,7 @@ def _coerce(v: Any, cur: Any, key: str) -> Any:
 
 
 def load_config(path: str | Path | None = None, overrides: list[str] | None = None) -> Config:
+    """Defaults, then the TOML file, then each "section.key=value" override (values read as Python literals)."""
     cfg = Config()
     if path:
         with open(path, "rb") as f:

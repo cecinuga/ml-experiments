@@ -24,13 +24,13 @@ import torch.nn.functional as F
 
 from .config import Config
 from .data import ClipSampler, ClipStream, cache_paintings, cache_videos, fixed_clips, list_files, make_synthetic, \
-    split_data, IMAGE_EXTS, VIDEO_EXTS
+    split_data, to_tensor, to_uint8, IMAGE_EXTS, VIDEO_EXTS
 from .decoder import CausalDecoder
 from .dynamics import Dynamics
 from .encoders import Encoder, JEPAEncoder, LatentStats, build_encoder
-from .metrics import psnr, sliced_w2, ssim
+from .metrics import colour_closed, edge_corr, psnr, ssim
 from .sigreg import SIGReg, effective_rank
-from .transfer import fit_gaussian, ot_from_stats, rgb_to_lab
+from .transfer import fit_ot
 
 EXPERIMENT = "style-transfer-world-model"
 
@@ -64,6 +64,7 @@ def keep_freed_memory() -> bool:
 
 
 def setup(cfg: Config) -> torch.device:
+    """Memory reuse, seeds (torch and numpy), CPU threads; returns the device (the CPU if CUDA is missing)."""
     keep_freed_memory()
     torch.manual_seed(cfg.run.seed)
     np.random.seed(cfg.run.seed)
@@ -77,6 +78,7 @@ def setup(cfg: Config) -> torch.device:
 
 
 def prepare_data(cfg: Config, log=print):
+    """Cache the configured videos and paintings (or make synthetic ones) and split off validation data."""
     d = cfg.data
     if d.synthetic:
         videos, paintings = make_synthetic(Path(d.cache_dir) / "synthetic", seed=cfg.run.seed)
@@ -95,6 +97,7 @@ def prepare_data(cfg: Config, log=print):
 
 
 def make_samplers(cfg: Config, split, clip_len: int | None = None):
+    """Clip samplers for training (videos and paintings mixed), held-out video and held-out paintings."""
     d = cfg.data
     T = clip_len or d.clip_len
     kw = dict(clip_len=T, crop=d.crop, strides=tuple(d.strides), scale=(d.scale_min, 1.0))
@@ -105,7 +108,7 @@ def make_samplers(cfg: Config, split, clip_len: int | None = None):
 
 
 def _worker_init(_):
-    torch.set_num_threads(1)
+    torch.set_num_threads(1)  # data workers only resize and warp; leave the cores to the training step
 
 
 def batches(sampler: ClipSampler, batch: int, workers: int, seed: int):
@@ -119,20 +122,70 @@ def batches(sampler: ClipSampler, batch: int, workers: int, seed: int):
 
 
 def cosine_lr(step: int, warmup: int, total: int, floor: float = 0.05) -> float:
+    """Learning-rate factor: linear warm-up to 1, then cosine decay to `floor` at `total` steps."""
     if step < warmup:
         return (step + 1) / warmup
     p = min(1.0, (step - warmup) / max(1, total - warmup))
     return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * p))
 
 
-def open_run(cfg: Config, stage: str, description: str, run_id: str | None = None):
+def begin_stage(cfg: Config, stage: str, description: str, resume: str | None):
+    """What every stage does first: set up (seeds, threads, device), load the checkpoint to resume from, if any,
+    and open the stage's dashboard run (the same run again when resuming). Returns (device, checkpoint, run)."""
+    device = setup(cfg)
+    ck = torch.load(resume, map_location="cpu", weights_only=False) if resume else None
     from trainboard import Run
 
+    run_id = ck["run_id"] if ck else None
     cfg_dict = cfg.to_dict()
     cfg_dict["environment"] = {"torch": torch.__version__, "threads": torch.get_num_threads(),
                                "device": cfg.run.device, "python": platform.python_version()}
-    return Run(cfg.run.logdir, name=cfg.run.name or stage, experiment=EXPERIMENT, config=cfg_dict,
-               description=description, tags=[stage, cfg.encoder.kind], run_id=run_id, resume=run_id is not None)
+    run = Run(cfg.run.logdir, name=cfg.run.name or stage, experiment=EXPERIMENT, config=cfg_dict,
+              description=description, tags=[stage, cfg.encoder.kind], run_id=run_id, resume=run_id is not None)
+    return device, ck, run
+
+
+def encoder_spec(cfg: Config) -> dict:
+    """Keyword arguments that rebuild the configured encoder (kept in decoder checkpoints)."""
+    e = cfg.encoder
+    return dict(kind=e.kind, variant=e.variant, pretrained=e.pretrained, checkpoint=e.checkpoint, stage=e.stage)
+
+
+def make_optimizer(params, sc, ck: dict | None, **modules: torch.nn.Module):
+    """AdamW with warm-up + cosine decay, from a stage's config section `sc` (lr, weight_decay, warmup, steps).
+    When resuming, load each module from ck[<its keyword>], then the optimizer and the schedule.
+    Returns (optimizer, scheduler, first step)."""
+    opt = torch.optim.AdamW(params, lr=sc.lr, weight_decay=sc.weight_decay)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: cosine_lr(s, sc.warmup, sc.steps))
+    if not ck:
+        return opt, sched, 0
+    for key, module in modules.items():
+        module.load_state_dict(ck[key])
+    opt.load_state_dict(ck["optimizer"])
+    sched.load_state_dict(ck["scheduler"])
+    return opt, sched, ck["step"]
+
+
+def optim_step(opt, sched, loss: torch.Tensor, clip: float) -> torch.Tensor:
+    """Backward, clip the gradient norm at `clip`, step the optimizer and the schedule. Returns the norm before
+    clipping."""
+    opt.zero_grad(set_to_none=True)
+    loss.backward()
+    norm = torch.nn.utils.clip_grad_norm_(opt.param_groups[0]["params"], clip)
+    opt.step()
+    sched.step()
+    return norm
+
+
+@torch.no_grad()
+def gain_over_copy(E, stats, P, clips: torch.Tensor, device) -> tuple[float, torch.Tensor]:
+    """How much better P_dyn predicts the next latent of held-out clips than copying the last one: copy error /
+    prediction error (above 1 = it knows something about motion). Also returns the clips' latents."""
+    E.eval(), P.eval()
+    z = encode_clips(E, stats, clips.to(device))
+    pred, tgt, copy_ = P.rollout_pairs(z)
+    E.train(), P.train()
+    return (copy_ - tgt).square().mean().item() / max((pred - tgt).square().mean().item(), 1e-12), z
 
 
 def encode_clips(E: Encoder, stats: LatentStats | None, x: torch.Tensor) -> torch.Tensor:
@@ -146,6 +199,7 @@ def encode_clips(E: Encoder, stats: LatentStats | None, x: torch.Tensor) -> torc
 
 @torch.no_grad()
 def fit_latent_stats(E: Encoder, it, n_batches: int, device) -> LatentStats:
+    """Per-channel latent mean and std over n_batches training batches (drawn from the iterator `it`)."""
     stats = LatentStats(E.info.channels)
     zs = []
     for _ in range(n_batches):
@@ -156,6 +210,7 @@ def fit_latent_stats(E: Encoder, it, n_batches: int, device) -> LatentStats:
 
 
 def save_ckpt(path: Path, payload: dict) -> None:
+    """Write atomically (temp file, then rename): a crash never leaves half a checkpoint."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     torch.save(payload, tmp)
@@ -172,23 +227,6 @@ def grid_image(rows: list[list[np.ndarray]], pad: int = 4) -> np.ndarray:
             y, x = pad + i * (h + pad), pad + j * (w + pad)
             out[y:y + h, x:x + w] = im[:h, :w]
     return out
-
-
-def u8(x: torch.Tensor) -> np.ndarray:
-    """(3, H, W) float -> (H, W, 3) uint8."""
-    return (x.detach().clamp(0, 1) * 255 + 0.5).byte().permute(1, 2, 0).cpu().numpy()
-
-
-def edge_corr(a: np.ndarray, b: np.ndarray) -> float:
-    """Correlation of Sobel edge magnitudes of two RGB uint8 images: 1 = same edges."""
-    import cv2
-
-    def mag(im):
-        g = cv2.cvtColor(im, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        return np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)).ravel()
-
-    ma, mb = mag(a), mag(b)
-    return float(np.corrcoef(ma, mb)[0, 1]) if ma.std() > 0 and mb.std() > 0 else 0.0
 
 
 def describe_encoder(run, E: Encoder) -> None:
@@ -211,6 +249,7 @@ appearance), the noisy-latent PSNR drop staying small, and the Candidate A previ
 
 
 def define_decoder_metrics(run, cfg: Config) -> None:
+    """Titles, explanations, goals and charts of everything the decoder stage logs."""
     dc = cfg.decoder
     m = run.define_metric
     m("decoder/loss", "Training loss", f"What the optimiser minimises: {dc.w_l1:g} L1 + {dc.w_ssim:g} (1 - SSIM) "
@@ -258,21 +297,23 @@ def define_decoder_metrics(run, cfg: Config) -> None:
 
 @torch.no_grad()
 def eval_decoder(E, stats, D, val_v, val_p, cfg: Config, device) -> tuple[dict[str, float], dict]:
+    """D on the fixed held-out clips: PSNR and SSIM per kind, the PSNR lost when the latents are noisy (sigma =
+    decoder.eval_noise, fixed seed) and D's own frame-to-frame change. Returns the metrics and, per kind,
+    (input, decoded, decoded from noisy latents) for the sample grid."""
     D.eval()
     out: dict[str, float] = {}
-    recon = {}
+    recon, drops = {}, []
     for name, x in (("video", val_v), ("painting", val_p)):
-        if x is None or not len(x):
+        if x is None:
             continue
         x = x.to(device)
         z = encode_clips(E, stats, x)
         xh = D(z)
         g = torch.Generator(device="cpu").manual_seed(0)
-        zn = z + cfg.decoder.eval_noise * torch.randn(z.shape, generator=g).to(device)
-        xn = D(zn)
+        xn = D(z + cfg.decoder.eval_noise * torch.randn(z.shape, generator=g).to(device))
         out[f"val/psnr_{name}"] = psnr(xh, x)
         out[f"val/ssim_{name}"] = float(ssim(xh.flatten(0, 1).clamp(0, 1), x.flatten(0, 1)))
-        out[f"val/psnr_noisy_{name}"] = psnr(xn, x)
+        drops.append(out[f"val/psnr_{name}"] - psnr(xn, x))
         recon[name] = (x, xh, xn)
         if name == "video":
             d_out = (xh[:, 1:] - xh[:, :-1]).abs().mean().item()
@@ -280,7 +321,6 @@ def eval_decoder(E, stats, D, val_v, val_p, cfg: Config, device) -> tuple[dict[s
             out["val/temporal_ratio"] = d_out / max(d_in, 1e-6)
     if "val/psnr_video" in out and "val/psnr_painting" in out:
         out["val/psnr_gap"] = out["val/psnr_video"] - out["val/psnr_painting"]
-    drops = [out[f"val/psnr_{k}"] - out[f"val/psnr_noisy_{k}"] for k in ("video", "painting") if f"val/psnr_{k}" in out]
     if drops:
         out["val/noise_drop"] = float(np.mean(drops))
     D.train()
@@ -289,35 +329,27 @@ def eval_decoder(E, stats, D, val_v, val_p, cfg: Config, device) -> tuple[dict[s
 
 @torch.no_grad()
 def candidate_a_preview(E, stats, D, clip: torch.Tensor, style: torch.Tensor, alphas, eps, device):
-    """clip: (T, 3, H, W), style: (3, h, w). Returns rows of images and two scores at alphas[-1]."""
+    """Candidate A on one held-out clip (T, 3, H, W) and style (3, h, w), decoded by D as it is now (no colour
+    finish). Returns image rows (the input, then one per alpha) and two scores at alphas[-1]."""
     D.eval()
     zc = stats.norm(E(clip.to(device))).cpu()
-    zs = stats.norm(E(style[None].to(device))).cpu()
-    mu_c, S_c = fit_gaussian(zc)
-    mu_s, S_s = fit_gaussian(zs)
-    ot = ot_from_stats(mu_c, S_c, mu_s, S_s, eps)
-    rows, scores = [[u8(f) for f in clip]], {}
+    ot = fit_ot(zc, stats.norm(E(style[None].to(device))).cpu(), eps)
+    rows = [list(to_uint8(clip))]
     for a in alphas:
         y = D(ot.apply(zc, a)[None].to(device))[0].cpu()
-        rows.append([u8(f) for f in y])
-        last = (y, a)
-    y, a = last
-    style_lab = rgb_to_lab(style.permute(1, 2, 0).numpy()).reshape(-1, 3)
-    in_lab = rgb_to_lab(clip.permute(0, 2, 3, 1).numpy()).reshape(-1, 3)
-    out_lab = rgb_to_lab(y.clamp(0, 1).permute(0, 2, 3, 1).numpy()).reshape(-1, 3)
-    d_in, d_out = sliced_w2(in_lab, style_lab), sliced_w2(out_lab, style_lab)
-    scores["preview/style_closed"] = 1 - d_out / max(d_in, 1e-6)
-    scores["preview/edge_corr"] = float(np.mean([edge_corr(u8(a_), u8(b_)) for a_, b_ in zip(y, clip)]))
+        rows.append(list(to_uint8(y)))
+    closed = colour_closed(*(t.movedim(-3, -1).numpy() for t in (y.clamp(0, 1), clip, style)))
+    edges = float(np.mean([edge_corr(a, b) for a, b in zip(rows[-1], rows[0])]))
     D.train()
-    return rows, scores
+    return rows, {"preview/style_closed": closed, "preview/edge_corr": edges}
 
 
 def train_decoder(cfg: Config, resume: str | None = None) -> Path:
-    device = setup(cfg)
+    """Stage S2, the only training Candidate A needs: D learns to decode the frozen encoder's (noisy) latents.
+    Resumes from a last.pt checkpoint if given. Returns the path of the best checkpoint."""
     dc = cfg.decoder
-    ck = torch.load(resume, map_location="cpu", weights_only=False) if resume else None
-    run = open_run(cfg, "decoder", "S2: train the causal decoder D on the frozen encoder's latents (Candidate A).",
-                   run_id=ck["run_id"] if ck else None)
+    device, ck, run = begin_stage(cfg, "decoder", "S2: train the causal decoder D on the frozen encoder's latents "
+                                  "(Candidate A).", resume)
     with run:
         run.note("What this stage does", DECODER_NOTE)
         run.add_stage("data", "Prepare data", "Cache videos and paintings as arrays; hold out validation clips.")
@@ -335,18 +367,14 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
         val_p = fixed_clips(val_ps, dc.val_clips, "painting", seed=321) if split.val_paintings else None
         run.end_stage("data")
 
-        E = build_encoder(cfg.encoder.kind, cfg.encoder.variant, cfg.encoder.pretrained, cfg.encoder.checkpoint,
-                          cfg.encoder.stage).to(device)
+        spec = encoder_spec(cfg)
+        E = build_encoder(**spec).to(device)
         describe_encoder(run, E)
         it = batches(train_s, dc.batch_clips, cfg.data.workers, cfg.run.seed + (ck["step"] if ck else 0))
 
         run.start_stage("stats")
-        if ck:
-            stats = LatentStats(E.info.channels)
-            stats.load_state_dict(ck["stats"])
-            stats = stats.to(device)
-        else:
-            stats = fit_latent_stats(E, it, dc.stats_batches, device)
+        stats = (LatentStats.from_state(E.info.channels, ck["stats"]).to(device) if ck
+                 else fit_latent_stats(E, it, dc.stats_batches, device))
         run.event(f"Latent channels: {E.info.channels}; raw std ranges {stats.std.min():.3g} to {stats.std.max():.3g}.")
         run.end_stage("stats")
 
@@ -358,23 +386,17 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
         run.add_model("T transport", 0, trainable=False, role="style transfer",
                       source="closed form (no weights)", description="Clip-level Gaussian optimal-transport map "
                       "in latent space, recomputed for every clip and style; alpha slides along the path.")
-        opt = torch.optim.AdamW(D.parameters(), lr=dc.lr, weight_decay=dc.weight_decay)
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: cosine_lr(s, dc.warmup, dc.steps))
-        start, best = 0, -1e9
+        opt, sched, start = make_optimizer(D.parameters(), dc, ck, decoder=D)
+        best = -1e9
         if ck:
-            D.load_state_dict(ck["decoder"])
-            opt.load_state_dict(ck["optimizer"])
-            sched.load_state_dict(ck["scheduler"])
-            start, best = ck["step"], ck.get("best", best)
+            best = ck.get("best", best)
             run.event(f"Resumed from {resume} at step {start}.")
 
         ck_dir = Path(cfg.run.ckpt_dir) / "decoder" / run.id
-        encoder_spec = dict(kind=cfg.encoder.kind, variant=cfg.encoder.variant, pretrained=cfg.encoder.pretrained,
-                            checkpoint=cfg.encoder.checkpoint, stage=cfg.encoder.stage)
 
         def payload(step: int) -> dict:
             return dict(kind="decoder", step=step, best=best, run_id=run.id, config=cfg.to_dict(),
-                        encoder_spec=encoder_spec, stats=stats.state_dict(), decoder=D.state_dict(),
+                        encoder_spec=spec, stats=stats.state_dict(), decoder=D.state_dict(),
                         decoder_args=dargs, optimizer=opt.state_dict(), scheduler=sched.state_dict())
 
         run.set_gate("Paintings reconstruct like video", "pending", threshold=f"gap < {dc.gate_painting_gap_db:g} dB",
@@ -387,9 +409,7 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
         if split.val_paintings:
             p = np.load(split.val_paintings[0])
             s = min(p.shape[:2])
-            preview_style = torch.from_numpy(np.ascontiguousarray(p[:s, :s])).permute(2, 0, 1).float() / 255
-            preview_style = F.interpolate(preview_style[None], size=(cfg.data.crop * 2, cfg.data.crop * 2),
-                                          mode="area")[0]
+            preview_style = F.interpolate(to_tensor(p[:s, :s])[None], size=(2 * cfg.data.crop,) * 2, mode="area")[0]
 
         run.start_stage("decoder", total_steps=dc.steps)
         D.train()
@@ -406,11 +426,7 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
             s = ssim(flat_h.clamp(0, 1), flat_x)
             feat = (stats.norm(E(flat_h.clamp(0, 1))) - z.flatten(0, 1)).square().mean() if dc.w_feat > 0 else l1 * 0
             loss = dc.w_l1 * l1 + dc.w_ssim * (1 - s) + dc.w_feat * feat
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            gn = torch.nn.utils.clip_grad_norm_(D.parameters(), dc.grad_clip)
-            opt.step()
-            sched.step()
+            gn = optim_step(opt, sched, loss, dc.grad_clip)
             frames_since += x.shape[0] * x.shape[1]
 
             if step % dc.log_every == 0 or step == dc.steps - 1:
@@ -427,7 +443,7 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
             last = step == dc.steps - 1
             if step % dc.eval_every == 0 or last:
                 ev, recon = eval_decoder(E, stats, D, val_v, val_p, cfg, device)
-                run.log({k: v for k, v in ev.items() if not k.startswith("val/psnr_noisy")}, step=step)
+                run.log(ev, step=step)
                 if "val/psnr_gap" in ev:
                     ok = ev["val/psnr_gap"] < dc.gate_painting_gap_db
                     run.set_gate("Paintings reconstruct like video", "pass" if ok else "fail",
@@ -445,10 +461,8 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
                     shutil.copyfile(ck_dir / "best.pt", Path(cfg.run.ckpt_dir) / "decoder.pt")
 
                 if step % dc.sample_every == 0 or last:
-                    rows = []
-                    for name, (xv, xh_, xn_) in recon.items():
-                        for i in range(min(2, xv.shape[0])):
-                            rows.append([u8(xv[i, 0]), u8(xh_[i, 0]), u8(xn_[i, 0]), u8(xv[i, -1]), u8(xh_[i, -1])])
+                    rows = [[to_uint8(f) for f in (xv[i, 0], xh_[i, 0], xn_[i, 0], xv[i, -1], xh_[i, -1])]
+                            for xv, xh_, xn_ in recon.values() for i in range(min(2, xv.shape[0]))]
                     if rows:
                         run.log_image("Reconstruction", grid_image(rows), step=step,
                                       caption="Columns: input frame 1, decoded, decoded from noisy latents, input "
@@ -457,7 +471,7 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
                         prow, pscores = candidate_a_preview(E, stats, D, val_v[0], preview_style,
                                                             [0.5 * cfg.transfer.alpha, cfg.transfer.alpha, 1.0],
                                                             cfg.transfer.eps, device)
-                        thumb = u8(F.interpolate(preview_style[None], size=prow[0][0].shape[:2], mode="area")[0])
+                        thumb = to_uint8(F.interpolate(preview_style[None], size=prow[0][0].shape[:2], mode="area")[0])
                         img = grid_image([[thumb] + r for r in prow])
                         run.log_image("Candidate A preview", img, step=step,
                                       caption=f"Left: the style (a held-out painting). Rows: input clip, then "
@@ -477,11 +491,11 @@ def train_decoder(cfg: Config, resume: str | None = None) -> Path:
 
 
 def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | None = None) -> Path:
-    device = setup(cfg)
+    """Optional stage: train P_dyn on the frozen encoder's latents, reusing a decoder checkpoint's latent statistics
+    when there is one. Returns the path of the last checkpoint."""
     dy = cfg.dynamics
-    ck = torch.load(resume, map_location="cpu", weights_only=False) if resume else None
-    run = open_run(cfg, "dynamics", "Optional: train the world model P_dyn on frozen latents (predict the next "
-                   "latent from the last two).", run_id=ck["run_id"] if ck else None)
+    device, ck, run = begin_stage(cfg, "dynamics", "Optional: train the world model P_dyn on frozen latents "
+                                  "(predict the next latent from the last two).", resume)
     with run:
         run.note("What this stage does", "P_dyn predicts the next latent map from the previous two. It starts as "
                  "'copy the last latent' and every step of training is measured against that baseline. Candidate A "
@@ -506,26 +520,17 @@ def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | N
         val_v = fixed_clips(val_vs, 8, "video", seed=123)
         run.end_stage("data")
 
-        E = build_encoder(cfg.encoder.kind, cfg.encoder.variant, cfg.encoder.pretrained, cfg.encoder.checkpoint,
-                          cfg.encoder.stage).to(device)
+        E = build_encoder(**encoder_spec(cfg)).to(device)
         describe_encoder(run, E)
         it = batches(train_s, dy.batch_clips, cfg.data.workers, cfg.run.seed)
         if decoder_ckpt and Path(decoder_ckpt).exists():
-            stats = LatentStats(E.info.channels)
-            stats.load_state_dict(torch.load(decoder_ckpt, map_location="cpu", weights_only=False)["stats"])
-            stats = stats.to(device)
+            state = torch.load(decoder_ckpt, map_location="cpu", weights_only=False)["stats"]
+            stats = LatentStats.from_state(E.info.channels, state).to(device)
         else:
             stats = fit_latent_stats(E, it, 8, device)
         P = Dynamics(E.info.channels, dy.width, dy.blocks, dy.history).to(device)
         run.add_model("P_dyn world model", P, role="dynamics", source="trained in this run")
-        opt = torch.optim.AdamW(P.parameters(), lr=dy.lr, weight_decay=dy.weight_decay)
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: cosine_lr(s, dy.warmup, dy.steps))
-        start = 0
-        if ck:
-            P.load_state_dict(ck["dynamics"])
-            opt.load_state_dict(ck["optimizer"])
-            sched.load_state_dict(ck["scheduler"])
-            start = ck["step"]
+        opt, sched, start = make_optimizer(P.parameters(), dy, ck, dynamics=P)
         run.set_gate("World model beats copying", "pending", threshold="gain > 1.05",
                      description="P_dyn predicts held-out latents better than 'nothing moves'.")
         ck_dir = Path(cfg.run.ckpt_dir) / "dynamics" / run.id
@@ -536,22 +541,13 @@ def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | N
                 z = encode_clips(E, stats, x.to(device))
             pred, tgt, copy_ = P.rollout_pairs(z)
             loss = (pred - tgt).square().mean()
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(P.parameters(), 1.0)
-            opt.step()
-            sched.step()
+            optim_step(opt, sched, loss, 1.0)
             if step % dy.log_every == 0:
                 run.log({"dynamics/loss": loss.item(), "dynamics/copy": (copy_ - tgt).square().mean().item(),
                          "optim/lr": sched.get_last_lr()[0]}, step=step)
             last = step == dy.steps - 1
             if step % dy.eval_every == 0 or last:
-                with torch.no_grad():
-                    P.eval()
-                    zv = encode_clips(E, stats, val_v.to(device))
-                    pv, tv, cv = P.rollout_pairs(zv)
-                    gain = (cv - tv).square().mean().item() / max((pv - tv).square().mean().item(), 1e-12)
-                    P.train()
+                gain, _ = gain_over_copy(E, stats, P, val_v, device)
                 run.log({"val/gain_over_copy": gain}, step=step)
                 run.set_gate("World model beats copying", "pass" if gain > 1.05 else "fail", value=round(gain, 3),
                              threshold="gain > 1.05", description="P_dyn predicts held-out latents better than "
@@ -568,12 +564,12 @@ def train_dynamics(cfg: Config, decoder_ckpt: str | None = None, resume: str | N
 
 
 def train_jepa(cfg: Config, resume: str | None = None) -> Path:
-    device = setup(cfg)
+    """Fallback stage S1: train the encoder E and P_dyn from scratch as a JEPA world model (next-latent prediction
+    + SIGReg against collapse). Returns the path of the last checkpoint (usable as encoder.checkpoint)."""
     jc = cfg.jepa
-    ck = torch.load(resume, map_location="cpu", weights_only=False) if resume else None
-    run = open_run(cfg, "jepa", "Fallback S1: train the encoder E and world model P_dyn from scratch as a JEPA "
-                   "(next-latent prediction + SIGReg). Only if the frozen open-weight encoder fails its gates.",
-                   run_id=ck["run_id"] if ck else None)
+    device, ck, run = begin_stage(cfg, "jepa", "Fallback S1: train the encoder E and world model P_dyn from scratch "
+                                  "as a JEPA (next-latent prediction + SIGReg). Only if the frozen open-weight "
+                                  "encoder fails its gates.", resume)
     with run:
         run.note("What this stage does", "A JEPA world model in the LeWorldModel recipe: encode every frame, predict "
                  "the next frame's latent from the last two with P_dyn, and minimise the prediction error. Alone that "
@@ -609,16 +605,7 @@ def train_jepa(cfg: Config, resume: str | None = None) -> Path:
         reg = SIGReg(jc.sigreg_proj, jc.sigreg_knots).to(device)
         run.add_model("E encoder", E, role="encoder", source="trained in this run", description=E.info.description)
         run.add_model("P_dyn world model", P, role="predictor", source="trained in this run")
-        params = list(E.parameters()) + list(P.parameters())
-        opt = torch.optim.AdamW(params, lr=jc.lr, weight_decay=jc.weight_decay)
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: cosine_lr(s, jc.warmup, jc.steps))
-        start = 0
-        if ck:
-            E.load_state_dict(ck["encoder"])
-            P.load_state_dict(ck["dynamics"])
-            opt.load_state_dict(ck["optimizer"])
-            sched.load_state_dict(ck["scheduler"])
-            start = ck["step"]
+        opt, sched, start = make_optimizer(list(E.parameters()) + list(P.parameters()), jc, ck, encoder=E, dynamics=P)
         it = batches(train_s, jc.batch_clips, cfg.data.workers, cfg.run.seed + start)
         ck_dir = Path(cfg.run.ckpt_dir) / "jepa" / run.id
         run.set_gate("Latents do not collapse", "pending", threshold="rank ratio > 0.25")
@@ -636,11 +623,7 @@ def train_jepa(cfg: Config, resume: str | None = None) -> Path:
             local = s.flatten(-2)[..., idx].permute(1, 0, 3, 2).reshape(t, b * jc.local_positions, c)
             l_loc = reg(local) if jc.local_sigreg_weight > 0 else l_pred * 0
             loss = l_pred + jc.sigreg_weight * l_sig + jc.local_sigreg_weight * l_loc
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 1.0)
-            opt.step()
-            sched.step()
+            optim_step(opt, sched, loss, 1.0)
             if step % jc.log_every == 0:
                 run.log({"jepa/loss": loss.item(), "jepa/pred": l_pred.item(), "jepa/sigreg": l_sig.item(),
                          "jepa/sigreg_local": l_loc.item(), "optim/lr": sched.get_last_lr()[0]}, step=step)
@@ -648,15 +631,9 @@ def train_jepa(cfg: Config, resume: str | None = None) -> Path:
                     raise FloatingPointError(f"loss is {loss.item()} at step {step}")
             last = step == jc.steps - 1
             if step % jc.eval_every == 0 or last:
-                with torch.no_grad():
-                    E.eval(), P.eval()
-                    zv = encode_clips(E, None, val_v.to(device))
-                    pv, tv, cv = P.rollout_pairs(zv)
-                    gain = (cv - tv).square().mean().item() / max((pv - tv).square().mean().item(), 1e-12)
-                    vecs = zv.movedim(2, -1).reshape(-1, zv.shape[2])
-                    vecs = vecs[torch.randperm(vecs.shape[0])[:4096]]
-                    rr = effective_rank(vecs) / zv.shape[2]
-                    E.train(), P.train()
+                gain, zv = gain_over_copy(E, None, P, val_v, device)
+                vecs = zv.movedim(2, -1).reshape(-1, zv.shape[2])
+                rr = effective_rank(vecs[torch.randperm(vecs.shape[0])[:4096]]) / zv.shape[2]
                 run.log({"val/gain_over_copy": gain, "val/rank_ratio": rr}, step=step)
                 run.set_gate("Latents do not collapse", "pass" if rr > 0.25 else "fail", value=round(rr, 3),
                              threshold="rank ratio > 0.25", description="RankMe of latents / channels.")

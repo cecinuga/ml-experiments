@@ -175,8 +175,9 @@ training step of 32 frames at 128 px crops (the range is the load of the shared 
 the default 20,000 steps take about 8 to 11 hours. About half of each step is the backward
 pass, mostly through the decoder's convolutions and through the frozen encoder for the
 perceptual term. The gates are re-checked at every validation pass, so you can tell early
-whether a run is on track; the dashboard shows the time left. At inference, each frame goes through the encoder twice (once for the clip statistics,
-once for the transfer) and the decoder once.
+whether a run is on track; the dashboard shows the time left. At inference, each frame goes
+through the encoder twice (once for the clip statistics, once for the transfer) and the
+decoder once.
 
 Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
 8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
@@ -197,9 +198,20 @@ Memory: about 4.5 GB peak RAM for training at the defaults (measured peak reside
 ```
 configs/      candidate_a.toml (default), smoke.toml (2-minute synthetic check), jepa_scratch.toml (fallback)
 scripts/      train.py, stylize.py, evaluate.py, get_davis.py, get_paintings.py
-stwm/         encoders.py  decoder.py  dynamics.py  sigreg.py  transfer.py  pipeline.py
-              data.py  metrics.py  train.py  config.py  nn.py
 tests/        transfer maths (incl. warp commutation), causality, SIGReg, data, end to end
+stwm/
+  config.py     defaults as dataclasses, then the TOML file, then --set overrides
+  data.py       caching videos and paintings, clip sampling, synthetic data, uint8 <-> float frames
+  nn.py         shared blocks: per-position LayerNorm, blurred downsampling, the ConvNeXt block
+  encoders.py   the frozen encoders, the from-scratch JEPA encoder, per-channel latent statistics
+  decoder.py    D: its block is a ConvNeXt block that also reads the previous frame's features
+  dynamics.py   P_dyn, the next-latent predictor
+  sigreg.py     SIGReg and the effective rank, for the JEPA fallback
+  transfer.py   Gaussian optimal transport in latent space and the Lab colour finish
+  pipeline.py   CandidateA: a checkpoint in, a stylised clip out, in two streaming passes
+  metrics.py    every score in one place: PSNR, SSIM, sliced W2, flicker, edges, colour closed
+  train.py      the three stages (decoder, dynamics, jepa) on shared helpers for setup, resume,
+                optimiser, update step and checkpoints
 ```
 
 Generated folders (git-ignored): `data/`, `cache/` (frames as arrays), `checkpoints/`

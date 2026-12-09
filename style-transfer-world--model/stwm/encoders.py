@@ -34,7 +34,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 
-from .nn import BlurPool, ConvNeXtBlock, Downsample, LayerNorm2d
+from .nn import BlurPool, ConvNeXtBlock, Downsample, LayerNorm2d, count_params
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -43,7 +43,6 @@ VICREG_URL = "https://dl.fbaipublicfiles.com/vicreg/resnet50.pth"
 
 @dataclass
 class EncoderInfo:
-    name: str
     channels: int
     stride: int
     frozen: bool
@@ -62,13 +61,12 @@ class Encoder(nn.Module):
         self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1), persistent=False)
 
     def normalize(self, x: torch.Tensor) -> torch.Tensor:
+        """RGB in [0, 1] -> the input statistics the weights were trained with (ImageNet mean / std)."""
         return (x - self.mean) / self.std
 
     def freeze(self) -> "Encoder":
-        for p in self.parameters():
-            p.requires_grad_(False)
-        self.eval()
-        return self
+        """No gradients for the weights, and eval mode for good."""
+        return self.requires_grad_(False).eval()
 
     def train(self, mode: bool = True):  # a frozen encoder stays in eval mode (BatchNorm statistics fixed)
         return super().train(mode and not self.info.frozen)
@@ -84,12 +82,12 @@ class ConvNeXtV2Encoder(Encoder):
         self.body = timm.create_model(variant, pretrained=pretrained, features_only=True, out_indices=(stage,))
         ch = self.body.feature_info.channels()[-1]
         stride = self.body.feature_info.reduction()[-1]
-        n = sum(p.numel() for p in self.body.parameters())
         self.info = EncoderInfo(
-            name=f"{variant} (stages 0-{stage})", channels=ch, stride=stride, frozen=True,
+            channels=ch, stride=stride, frozen=True,
             source=f"open weights, timm '{variant}'" + ("" if pretrained else " (RANDOM init: smoke test only)"),
             description=f"ConvNeXt-V2 pretrained with FCMAE (self-supervised masked autoencoding, no colour "
-                        f"jitter), cut after stage {stage}: {n / 1e6:.2f}M parameters, {ch} channels at 1/{stride}.",
+                        f"jitter), cut after stage {stage}: {count_params(self.body) / 1e6:.2f}M parameters, "
+                        f"{ch} channels at 1/{stride}.",
         )
         self.freeze()
 
@@ -115,14 +113,13 @@ class VICRegResNet50Encoder(Encoder):
                 raise RuntimeError(f"VICReg checkpoint is missing weights the encoder uses: {used[:5]}...")
         layers = [r.conv1, r.bn1, r.relu, r.maxpool] + [getattr(r, f"layer{i}") for i in range(1, layer + 1)]
         self.body = nn.Sequential(*layers)
-        ch = {1: 256, 2: 512, 3: 1024}[layer]
-        stride = {1: 4, 2: 8, 3: 16}[layer]
-        n = sum(p.numel() for p in self.body.parameters())
+        ch, stride = {1: 256, 2: 512, 3: 1024}[layer], {1: 4, 2: 8, 3: 16}[layer]
         self.info = EncoderInfo(
-            name=f"VICReg ResNet-50 (to layer{layer})", channels=ch, stride=stride, frozen=True,
+            channels=ch, stride=stride, frozen=True,
             source="open weights, VICReg (Bardes, Ponce, LeCun 2022)" + ("" if pretrained else " (RANDOM init)"),
-            description=f"Joint-embedding (JEPA-family) ResNet-50 cut after layer{layer}: {n / 1e6:.2f}M parameters, "
-                        f"{ch} channels at 1/{stride}. Pretrained with colour jitter, so expect weaker palette.",
+            description=f"Joint-embedding (JEPA-family) ResNet-50 cut after layer{layer}: "
+                        f"{count_params(self.body) / 1e6:.2f}M parameters, {ch} channels at 1/{stride}. Pretrained "
+                        f"with colour jitter, so expect weaker palette.",
         )
         self.freeze()
 
@@ -147,17 +144,17 @@ class JEPAEncoder(Encoder):
         self.down = Downsample(w0, w1)
         self.stage1 = nn.Sequential(*[ConvNeXtBlock(w1) for _ in range(depths[1])])
         self.norm = LayerNorm2d(w1)
-        n = sum(p.numel() for p in self.parameters())
         self.info = EncoderInfo(
-            name="JEPA ConvNeXt (from scratch)", channels=w1, stride=8, frozen=frozen,
-            source="trained in this project (stage 'jepa')",
-            description=f"Blur-pooled ConvNeXt, {n / 1e6:.2f}M parameters, trained as a JEPA world model "
-                        f"(predict the next frame's latent) with SIGReg against collapse. No colour augmentation.",
+            channels=w1, stride=8, frozen=frozen, source="trained in this project (stage 'jepa')",
+            description=f"Blur-pooled ConvNeXt, {count_params(self) / 1e6:.2f}M parameters, trained as a JEPA world "
+                        f"model (predict the next frame's latent) with SIGReg against collapse. No colour "
+                        f"augmentation.",
         )
         if frozen:
             self.freeze()
 
     def normalize(self, x: torch.Tensor) -> torch.Tensor:
+        """Trained from scratch on this data, so a fixed centring is enough."""
         return (x - 0.5) / 0.25
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -169,6 +166,7 @@ class JEPAEncoder(Encoder):
 
 def build_encoder(kind: str, variant: str = "convnextv2_tiny.fcmae", pretrained: bool = True,
                   checkpoint: str = "", stage: int = 1) -> Encoder:
+    """A frozen encoder by kind: convnextv2 (default), vicreg_resnet50, or jepa (needs `checkpoint`)."""
     if kind == "convnextv2":
         return ConvNeXtV2Encoder(variant, stage=stage, pretrained=pretrained)
     if kind == "vicreg_resnet50":
@@ -181,7 +179,7 @@ def build_encoder(kind: str, variant: str = "convnextv2_tiny.fcmae", pretrained:
             enc.info.source = f"trained in this project (stage 'jepa', {checkpoint})"
         elif pretrained:
             raise ValueError("encoder.kind = 'jepa' needs encoder.checkpoint (the output of `train.py jepa`)")
-        return enc.freeze()
+        return enc
     raise ValueError(f"unknown encoder kind {kind!r} (convnextv2, vicreg_resnet50, jepa)")
 
 
@@ -199,17 +197,26 @@ class LatentStats(nn.Module):
         self.register_buffer("std", torch.ones(channels))
         self.register_buffer("fitted", torch.tensor(False))
 
+    @classmethod
+    def from_state(cls, channels: int, state: dict) -> "LatentStats":
+        """Statistics saved in a checkpoint (their state_dict), for an encoder with `channels` channels."""
+        stats = cls(channels)
+        stats.load_state_dict(state)
+        return stats
+
     @torch.no_grad()
     def fit(self, latents: list[torch.Tensor]) -> None:
+        """Measure mean and std per channel over every position of raw latent maps (B, C, h, w)."""
         z = torch.cat([l.transpose(0, 1).reshape(l.shape[1], -1) for l in latents], 1).double()  # (C, N)
         self.mean.copy_(z.mean(1).float())
         self.std.copy_(z.std(1).clamp_min(1e-4).float())
         self.fitted.fill_(True)
 
     def norm(self, z: torch.Tensor) -> torch.Tensor:
-        shape = (1, -1) + (1,) * (z.dim() - 2) if z.dim() == 4 else (1, 1, -1, 1, 1)
+        """Raw latents (B, C, h, w) or (B, T, C, h, w) -> standardised."""
+        shape = (1, -1, 1, 1) if z.dim() == 4 else (1, 1, -1, 1, 1)
         return (z - self.mean.view(shape)) / self.std.view(shape)
 
     def denorm(self, z: torch.Tensor) -> torch.Tensor:
-        shape = (1, -1) + (1,) * (z.dim() - 2) if z.dim() == 4 else (1, 1, -1, 1, 1)
+        shape = (1, -1, 1, 1) if z.dim() == 4 else (1, 1, -1, 1, 1)
         return z * self.std.view(shape) + self.mean.view(shape)

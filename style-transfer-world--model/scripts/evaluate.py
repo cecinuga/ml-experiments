@@ -22,14 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stwm.config import load_config  # noqa: E402
 from stwm.data import read_image, read_video  # noqa: E402
-from stwm.metrics import rel_warp, sliced_w2  # noqa: E402
+from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
 from stwm.pipeline import CandidateA, crop_to_multiple  # noqa: E402
-from stwm.train import EXPERIMENT, edge_corr, grid_image, prepare_data  # noqa: E402
-from stwm.transfer import rgb_to_lab  # noqa: E402
-
-
-def lab_cloud(img: np.ndarray) -> np.ndarray:
-    return rgb_to_lab(img.astype(np.float32) / 255).reshape(-1, 3)
+from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
 
 
 def main() -> None:
@@ -76,23 +71,20 @@ def main() -> None:
         run.start_stage("eval", total_steps=len(videos) * len(styles))
         outs: dict[tuple[int, int], np.ndarray] = {}
         flick, edges = [], []
-        step = 0
         for vi, (vname, src) in enumerate(videos):
             src = np.ascontiguousarray(src)
-            rows = [[f for f in src[:: max(1, len(src) // 4)][:4]]]
+            every = max(1, len(src) // 4)
+            rows = [list(src[::every][:4])]
             for si, (sname, style) in enumerate(styles):
                 res = model.stylize(src, style, alpha=alpha)
                 outs[vi, si] = res.frames
-                f = rel_warp(list(res.frames), list(src))
-                e = float(np.mean([edge_corr(x, y) for x, y in zip(res.frames[::4], src[::4])]))
-                s_lab = lab_cloud(style)
-                closed = 1 - sliced_w2(lab_cloud(res.frames), s_lab) / max(sliced_w2(lab_cloud(src), s_lab), 1e-6)
+                f, e, closed = transfer_scores(res.frames, src, style)
                 flick.append(f)
                 edges.append(e)
-                run.log({"eval/flicker": f, "eval/edges": e, "eval/colour_closed": closed}, step=step)
+                run.log({"eval/flicker": f, "eval/edges": e, "eval/colour_closed": closed},
+                        step=vi * len(styles) + si)
                 run.event(f"{vname} x {sname}: flicker {f:.3f}, edges {e:.2f}, colour closed {closed:.2f}")
-                rows.append([x for x in res.frames[:: max(1, len(src) // 4)][:4]])
-                step += 1
+                rows.append(list(res.frames[::every][:4]))
             run.log_image(f"{vname}", grid_image(rows), step=vi,
                           caption=f"Row 1: input. Then one row per style ({', '.join(s for s, _ in styles)}), alpha {alpha:g}.")
 
@@ -104,15 +96,12 @@ def main() -> None:
         run.set_gate("Edges kept", "pass" if worst_e >= 0.5 else "warn", value=round(worst_e, 3),
                      threshold=">= 0.5 (worst pair)", description="Content structure survives the transfer.")
         if len(styles) >= 2:
-            ok, total = 0, 0
-            clouds = [lab_cloud(s) for _, s in styles]
-            for (vi, si), out in outs.items():
+            clouds, ok = [lab_cloud(s) for _, s in styles], 0
+            for (_, si), out in outs.items():
                 oc = lab_cloud(out)
-                d = [sliced_w2(oc, c) for c in clouds]
-                ok += int(np.argmin(d) == si)
-                total += 1
-            run.set_gate("Reference swap changes the output", "pass" if ok == total else "fail",
-                         value=f"{ok}/{total}", threshold="every output nearest its own style",
+                ok += int(np.argmin([sliced_w2(oc, c) for c in clouds]) == si)
+            run.set_gate("Reference swap changes the output", "pass" if ok == len(outs) else "fail",
+                         value=f"{ok}/{len(outs)}", threshold="every output nearest its own style",
                          description="Each output is closer to the style it was given than to the other styles.")
         run.end_stage("eval")
     print(f"flicker worst {worst_f:.3f}, edges worst {worst_e:.3f}; see the dashboard for details")

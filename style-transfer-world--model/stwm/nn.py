@@ -58,14 +58,16 @@ class ConvNeXtBlock(nn.Module):
 
     The depthwise convolution mixes space, the pointwise layers mix channels: the
     ConvNeXt split, which costs about 8 C^2 parameters instead of 9 C^2 per 3x3 conv
-    pair while seeing a 7x7 neighbourhood.
+    pair while seeing a 7x7 neighbourhood. With cin > dim the pointwise layers read extra
+    channels next to the depthwise output.
     """
 
-    def __init__(self, dim: int, expand: int = 4, layer_scale: float = 1e-6):
+    def __init__(self, dim: int, expand: int = 4, layer_scale: float = 1e-6, kernel: int = 7, cin: int | None = None):
         super().__init__()
-        self.dw = nn.Conv2d(dim, dim, 7, padding=3, groups=dim, padding_mode="reflect")
-        self.norm = LayerNorm2d(dim)
-        self.pw1 = nn.Conv2d(dim, expand * dim, 1)
+        cin = cin or dim
+        self.dw = nn.Conv2d(dim, dim, kernel, padding=kernel // 2, groups=dim, padding_mode="reflect")
+        self.norm = LayerNorm2d(cin)
+        self.pw1 = nn.Conv2d(cin, expand * dim, 1)
         self.pw2 = nn.Conv2d(expand * dim, dim, 1)
         self.gamma = nn.Parameter(torch.full((dim,), layer_scale)) if layer_scale > 0 else None
 

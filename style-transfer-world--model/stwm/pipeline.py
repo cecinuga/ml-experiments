@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .data import to_tensor, to_uint8
 from .decoder import CausalDecoder
 from .encoders import Encoder, LatentStats, build_encoder
 from .transfer import mkl_colour, ot_from_stats
@@ -29,30 +30,22 @@ class StreamingGaussian:
         self.s1 = torch.zeros(c, dtype=torch.float64)
         self.s2 = torch.zeros(c, c, dtype=torch.float64)
 
-    def add(self, z: torch.Tensor) -> None:  # (..., C, h, w)
+    def add(self, z: torch.Tensor) -> None:
+        """Count every position of latent maps (..., C, h, w) as one C-dimensional sample."""
         x = z.movedim(-3, -1).reshape(-1, z.shape[-3]).double()
         self.n += x.shape[0]
         self.s1 += x.sum(0)
         self.s2 += x.T @ x
 
     def result(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mean (C,) and unbiased covariance (C, C), symmetrised against rounding."""
         mu = self.s1 / self.n
         S = (self.s2 - self.n * torch.outer(mu, mu)) / max(1, self.n - 1)
         return mu, (S + S.T) / 2
 
 
-def to_tensor(frames: list[np.ndarray] | np.ndarray) -> torch.Tensor:
-    """RGB uint8 (T, H, W, 3) -> float (T, 3, H, W) in [0, 1]."""
-    arr = np.stack(frames) if isinstance(frames, list) else frames
-    return torch.from_numpy(np.ascontiguousarray(arr)).permute(0, 3, 1, 2).float() / 255
-
-
-def to_uint8(x: torch.Tensor) -> np.ndarray:
-    """float (T, 3, H, W) -> RGB uint8 (T, H, W, 3)."""
-    return (x.clamp(0, 1) * 255 + 0.5).byte().permute(0, 2, 3, 1).cpu().numpy()
-
-
 def crop_to_multiple(frames: np.ndarray, m: int) -> np.ndarray:
+    """Centre-crop images (..., H, W, 3) so that H and W are multiples of m."""
     h, w = frames.shape[-3:-1]
     h2, w2 = h - h % m, w - w % m
     y0, x0 = (h - h2) // 2, (w - w2) // 2
@@ -70,6 +63,8 @@ class StylizeResult:
 
 
 class CandidateA:
+    """Candidate A at inference: the frozen encoder, its latent statistics and the trained decoder."""
+
     def __init__(self, encoder: Encoder, stats: LatentStats, decoder: CausalDecoder, device: str = "cpu"):
         self.E, self.stats, self.D = encoder.to(device).eval(), stats.to(device), decoder.to(device).eval()
         self.device = device
@@ -77,11 +72,10 @@ class CandidateA:
 
     @classmethod
     def from_checkpoint(cls, path: str | Path, device: str = "cpu") -> "CandidateA":
+        """Rebuild the model from a checkpoint of the decoder stage."""
         ck = torch.load(path, map_location="cpu", weights_only=False)
-        e = ck["encoder_spec"]
-        enc = build_encoder(e["kind"], e["variant"], e["pretrained"], e.get("checkpoint", ""), e.get("stage", 1))
-        stats = LatentStats(enc.info.channels)
-        stats.load_state_dict(ck["stats"])
+        enc = build_encoder(**ck["encoder_spec"])
+        stats = LatentStats.from_state(enc.info.channels, ck["stats"])
         dec = CausalDecoder(enc.info.channels, **ck["decoder_args"])
         dec.load_state_dict(ck["decoder"])
         return cls(enc, stats, dec, device)
@@ -93,20 +87,16 @@ class CandidateA:
         return torch.cat(out)
 
     @torch.no_grad()
-    def decode(self, z: torch.Tensor) -> torch.Tensor:
-        """Standardised latents (T, C, h, w) -> frames (T, 3, H, W), streaming the causal state."""
-        out, state = [], None
-        for t in range(z.shape[0]):
-            x, state = self.D.step(z[t:t + 1].to(self.device), state)
-            out.append(x.cpu())
-        return torch.cat(out)
-
-    @torch.no_grad()
-    def style_stats(self, style: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        st = to_tensor(crop_to_multiple(style[None], self.stride))
+    def gaussian(self, frames: np.ndarray, chunk: int = 8) -> StreamingGaussian:
+        """Mean and covariance of the latents of RGB uint8 frames (T, H, W, 3), encoded `chunk` at a time."""
         acc = StreamingGaussian(self.E.info.channels)
-        acc.add(self.encode(st).cpu())
-        return acc.result()
+        for i in range(0, len(frames), chunk):
+            acc.add(self.encode(to_tensor(frames[i:i + chunk])).cpu())
+        return acc
+
+    def style_stats(self, style: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mean and covariance of a style image's latents, (h, w, 3) uint8, every position a sample."""
+        return self.gaussian(crop_to_multiple(style[None], self.stride)).result()
 
     @torch.no_grad()
     def stylize(self, frames: np.ndarray, style: np.ndarray, alpha: float = 0.6, colour: float | None = None,
@@ -114,16 +104,11 @@ class CandidateA:
         """frames: (T, H, W, 3) uint8; style: (h, w, 3) uint8. colour=None uses alpha for the colour finish."""
         colour = alpha if colour is None else colour
         frames = crop_to_multiple(frames, self.stride)
-        acc = StreamingGaussian(self.E.info.channels)
-        for i in range(0, len(frames), chunk):                       # pass 1: content statistics
-            acc.add(self.encode(to_tensor(frames[i:i + chunk])).cpu())
-        mu_c, S_c = acc.result()
-        mu_s, S_s = self.style_stats(style)
-        ot = ot_from_stats(mu_c, S_c, mu_s, S_s, eps)
+        acc = self.gaussian(frames, chunk)                           # pass 1: content statistics
+        ot = ot_from_stats(*acc.result(), *self.style_stats(style), eps)
         out, state = [], None
         for i in range(0, len(frames), chunk):                       # pass 2: transport and decode
-            z = self.encode(to_tensor(frames[i:i + chunk])).cpu()
-            z = ot.apply(z, alpha)
+            z = ot.apply(self.encode(to_tensor(frames[i:i + chunk])).cpu(), alpha)
             for t in range(z.shape[0]):
                 x, state = self.D.step(z[t:t + 1].to(self.device), state)
                 out.append(to_uint8(x.cpu())[0])
@@ -131,6 +116,6 @@ class CandidateA:
         final = decoded
         if colour > 0:
             final = mkl_colour(decoded.astype(np.float32) / 255, style.astype(np.float32) / 255, beta=colour)
-            final = (np.clip(final, 0, 1) * 255 + 0.5).astype(np.uint8)
+            final = (final * 255 + 0.5).astype(np.uint8)  # mkl_colour already clipped to [0, 1]
         return StylizeResult(frames=final, decoded=decoded, alpha=alpha, colour=colour, w2_latent=ot.w2,
                              info={"content_points": acc.n})
