@@ -20,6 +20,7 @@ def add_data_args(p, paintings: bool = True) -> None:
 
 
 def data_lists(args) -> tuple[list[Path], list[Path]]:
+    """Video and painting paths from the arguments; prints the counts, exits if there are no videos."""
     videos = list_files(args.videos, VIDEO_EXTS)
     paintings = list_files(args.paintings, IMAGE_EXTS) if getattr(args, "paintings", None) else []
     if not videos:
@@ -39,7 +40,8 @@ def rng(args) -> np.random.Generator:
 
 def random_clip(videos, rng: np.random.Generator, T: int = 8, max_frames: int = 600) -> list[np.ndarray]:
     """T consecutive frames from a random start of a random video; a video shorter than T is
-    skipped and another one drawn. Only the clip is returned, so the decoded video is freed."""
+    skipped and another one drawn (forever, if every video is shorter). Only the clip is
+    returned, so the decoded video is freed."""
     while True:
         frames, _ = read_video(videos[int(rng.integers(len(videos)))], max_frames=max_frames)
         if len(frames) >= T:

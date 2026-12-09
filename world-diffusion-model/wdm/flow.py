@@ -14,6 +14,7 @@ _DIS = {}
 
 
 def _dis(preset: int):
+    """One DIS instance per preset, made once and reused: not safe to share between threads."""
     if preset not in _DIS:
         _DIS[preset] = cv2.DISOpticalFlow_create(preset)
     return _DIS[preset]
@@ -90,7 +91,8 @@ def warp_stats(frames: Sequence[np.ndarray], src: Sequence[np.ndarray],
 
 def warp_error(frames: Sequence[np.ndarray], src: Sequence[np.ndarray],
                flows: list[tuple[np.ndarray, np.ndarray]] | None = None) -> float:
-    """Raw flow-warped error of frames, with flow from src (see warp_stats)."""
+    """Mean squared difference between each frame and the next one warped back onto it
+    with src's flow, on pixels visible in both."""
     return warp_stats(frames, src, flows)[0]
 
 
@@ -133,10 +135,10 @@ def flow_move(canvas: np.ndarray, src: Sequence[np.ndarray], margin: int = 0) ->
     motion carried there, so a painting moves like real footage. The margin gives content
     that enters the frame real canvas pixels instead of a smeared border.
 
-    Same idea as `carry`, but carry resamples the previous frame at every step, and seven
-    bilinear resamples blur fine brush texture a little more each frame. Here each pixel's
-    track is chained back to frame 0 through the backward flows (a smooth coordinate field,
-    which interpolates without loss), and the canvas is sampled once per frame, bicubic.
+    Each pixel's track is chained back to frame 0 through the backward flows (a smooth
+    coordinate field, which interpolates without loss) and the canvas is sampled once per
+    frame, bicubic: resampling the previous frame at every step would blur fine brush
+    texture a little more each frame.
     """
     H, W = src[0].shape[:2]
     gx, gy = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))

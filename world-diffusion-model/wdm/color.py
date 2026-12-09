@@ -51,15 +51,15 @@ def to_float(frame: np.ndarray) -> np.ndarray:
 
 
 def to_uint8(img: np.ndarray) -> np.ndarray:
+    """[0, 1] floats to uint8, clipped and rounded half up."""
     return (img.clip(0, 1) * 255 + 0.5).astype(np.uint8)
 
 
 def palette_lock(frames: list[np.ndarray], ref: np.ndarray, beta: float = 1.0) -> list[np.ndarray]:
     """One MKL map fitted on every frame of the clip together, applied to each frame.
 
-    beta blends it with the clip's own colours (see mkl_blend). The baseline uses the
-    full lock (1.0); the model's output is locked by the same beta that weighs style
-    against content at sampling time.
+    beta = 1 gives exactly the reference palette, 0 keeps the clip's own colours, and
+    values in between blend the two.
     """
     src = np.concatenate([to_float(f).reshape(-1, 3) for f in frames])
     fit = mkl_fit(src, to_float(ref).reshape(-1, 3))

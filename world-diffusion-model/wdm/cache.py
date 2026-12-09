@@ -41,8 +41,8 @@ def _batched(it: Iterable, n: int):
 
 
 def _batches(items: Iterable, n: int, batch: int):
-    """Lists of up to `batch` items, cut so that together they hold the first n items.
-    Each list is drawn whole from `items` before it is cut, as the writers always did."""
+    """Lists of up to `batch` items that hold, between them, the first n items (n >= 1).
+    Each list is drawn whole before it is cut, so up to batch - 1 extra items are consumed."""
     done = 0
     for group in _batched(items, batch):
         group = group[: n - done]
@@ -93,6 +93,7 @@ def write_cache(encoder, pca: PCA, clips: Iterable[TrainClip], n_clips: int, out
 
 
 def load_sample(path: str | Path) -> dict:
+    """A training-cache file as arrays: tokens in float32, frames decoded from JPEG."""
     d = np.load(path)
     return {
         "c": d["c"].astype(np.float32),
@@ -130,6 +131,7 @@ def write_test_set(cases: Iterable[FilterCase], n_cases: int, out_dir: str | Pat
 
 
 def load_test_case(path: str | Path) -> dict:
+    """A test-set file as arrays; the tokens c and s (float32) only if they were saved."""
     d = np.load(path)
     out = {
         "source": list(d["source"]),

@@ -121,8 +121,7 @@ def make_clip_b2(painting: np.ndarray, src: Sequence[np.ndarray], rng: np.random
                  margin: int = 48) -> TrainClip:
     """Flow-moved painting: a 256 px painting crop moved along src's optical flow.
 
-    This is `flow_move` in the Phase 1 doc. Eight frames is a third of a second, so the
-    stretching where src has occlusions stays small.
+    Eight frames is a third of a second, so the stretching where src has occlusions stays small.
     """
     H, W = src[0].shape[:2]
     img = _short_side_512(painting)
@@ -146,6 +145,7 @@ DEFAULT_TEST_ALPHA = 0.5
 
 
 def answer_alpha(name: str) -> float:
+    """Stabilization weight for this filter's known answer (a default for unlisted filters)."""
     return TEST_ALPHA.get(name, DEFAULT_TEST_ALPHA)
 
 

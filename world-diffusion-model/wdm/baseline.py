@@ -30,6 +30,7 @@ GRID: list[tuple[str, dict]] = (
 
 
 def _apply(name: str, params: dict, clip: Sequence[np.ndarray]):
+    """The grid entry as a frame -> frame function; "none" leaves frames unchanged."""
     if name == "none":
         return lambda f: f
     return make_filter(name, params, clip)

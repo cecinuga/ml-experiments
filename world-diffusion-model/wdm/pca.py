@@ -22,6 +22,7 @@ class PCAAccumulator:
         self.s2 = np.zeros((dim, dim))
 
     def add(self, z: np.ndarray) -> None:
+        """Adds a batch of tokens of any shape whose last axis is dim."""
         z = np.asarray(z, dtype=np.float64).reshape(-1, self.s1.shape[0])
         self.n += len(z)
         self.s1 += z.sum(0)
@@ -37,8 +38,9 @@ class PCAAccumulator:
         return mu, np.clip(w[::-1], 0, None), V[:, ::-1]
 
     def fit(self, k: int = 384) -> "PCA":
+        """Projection onto the top k eigenvectors, scaled so the kept dims have unit variance on average."""
         mu, w, V = self.spectrum()
-        scale = np.sqrt(w[:k].sum() / k)    # unit average variance per kept dim
+        scale = np.sqrt(w[:k].sum() / k)
         return PCA(mu.astype(np.float32), V[:, :k].astype(np.float32), np.float32(scale), w)
 
 
@@ -59,6 +61,7 @@ class PCA:
         return float(self.eigvals[:k].sum() / self.eigvals.sum())
 
     def project(self, z: np.ndarray) -> np.ndarray:
+        """Tokens (..., 768) to (..., k) float32: centred, projected, divided by the global scale."""
         return ((np.asarray(z, np.float32) - self.mu) @ self.U / self.scale).astype(np.float32)
 
     def unproject(self, p: np.ndarray) -> np.ndarray:

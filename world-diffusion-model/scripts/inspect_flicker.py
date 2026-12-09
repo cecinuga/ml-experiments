@@ -56,6 +56,7 @@ def residuals(frames, flows):
 
 
 def write(frames_rgb, path: Path, fps: float) -> None:
+    """Saves the frames as path.mp4 and, stacked top to bottom, as path.png."""
     h, w = frames_rgb[0].shape[:2]
     vw = cv2.VideoWriter(str(path.with_suffix(".mp4")), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     for f in frames_rgb:

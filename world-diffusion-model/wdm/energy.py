@@ -49,6 +49,7 @@ def _gray(x: torch.Tensor) -> torch.Tensor:
 
 
 def _gauss(sigma: float, like: torch.Tensor) -> torch.Tensor:
+    """Normalized 1-D Gaussian kernel with like's dtype and device."""
     k = int(round(sigma * 8 + 1)) | 1            # OpenCV's kernel size for float images
     r = torch.arange(k, dtype=like.dtype, device=like.device) - (k - 1) / 2
     g = torch.exp(-r ** 2 / (2 * sigma ** 2))

@@ -27,6 +27,12 @@ STD = (0.229, 0.224, 0.225)
 
 
 class Encoder:
+    """The frozen V-JEPA encoder on `device` (CUDA when available, else CPU).
+
+    Without `model` it loads the hub entry, downloading the checkpoint (about 1.7 GB) the
+    first time; `model` can be any module mapping [B, 3, T, H, W] to [B, N, 768].
+    """
+
     def __init__(self, device: str | None = None, hub_repo: str = HUB_REPO, hub_name: str = HUB_NAME,
                  model=None):
         import torch

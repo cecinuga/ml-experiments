@@ -77,6 +77,7 @@ def content_scores(out: np.ndarray, src: np.ndarray) -> tuple[float, float]:
 
 
 def clip_content_scores(out: list[np.ndarray], src: list[np.ndarray]) -> tuple[float, float]:
+    """(SSIM on luminance, edge F1) of each output frame against its source frame, averaged."""
     s = np.array([content_scores(o, x) for o, x in zip(out, src)])
     return float(s[:, 0].mean()), float(s[:, 1].mean())
 

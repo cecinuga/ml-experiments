@@ -41,6 +41,7 @@ def painting_cases(videos, paintings, rng, n, T=8):
 
 
 def summarize(rows, systems):
+    """Mean of every metric per system, over the rows that have that system."""
     out = defaultdict(dict)
     for system in systems:
         have = [r[system] for r in rows if system in r]

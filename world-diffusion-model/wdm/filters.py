@@ -7,10 +7,9 @@ drawn once per clip (`sample_strip`), so the denoiser can't learn to undo one
 fixed blur and read the look back out of its input; at inference it's fixed
 (sigma 2 px, no tone change).
 
-The filters no longer make training targets: they only build the filter test
-set, where the right answer is known (see `pairs.make_test_c`). Their
-parameters are drawn once per clip (`sample_filter`), so every frame gets the
-same look.
+The filters don't make training targets: they only build the filter test set,
+where the right answer is known. Their parameters are drawn once per clip
+(`sample_filter`), so every frame gets the same look.
 """
 
 from collections.abc import Callable, Sequence

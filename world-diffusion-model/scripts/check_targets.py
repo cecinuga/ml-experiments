@@ -58,6 +58,7 @@ def clip_gabor(frames) -> np.ndarray:
 
 
 def grad_energy(img) -> float:
+    """Mean squared spatial gradient: how much fine detail the image holds."""
     gy, gx = np.gradient(img.astype(np.float32), axis=(0, 1))
     return float((gx ** 2 + gy ** 2).mean())
 

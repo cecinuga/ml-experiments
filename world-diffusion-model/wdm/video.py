@@ -10,6 +10,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 
 def list_files(root: str | Path, exts: set[str]) -> list[Path]:
+    """Files under root, searched recursively, whose suffix (any case) is in exts; sorted."""
     root = Path(root)
     return sorted(p for p in root.rglob("*") if p.suffix.lower() in exts)
 
@@ -62,6 +63,7 @@ def read_image(path: str | Path, max_side: int | None = None) -> np.ndarray:
 
 
 def write_image(path: str | Path, img: np.ndarray) -> None:
+    """Saves an RGB image (OpenCV writes BGR)."""
     cv2.imwrite(str(path), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
 
 
@@ -78,5 +80,6 @@ def encode_jpegs(frames: list[np.ndarray], quality: int = 95) -> tuple[np.ndarra
 
 
 def decode_jpegs(buf: np.ndarray, offsets: np.ndarray) -> list[np.ndarray]:
+    """Frames back from one buffer of concatenated JPEGs: frame i is buf[offsets[i]:offsets[i + 1]]."""
     return [cv2.cvtColor(cv2.imdecode(buf[a:b], cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
             for a, b in zip(offsets[:-1], offsets[1:])]
