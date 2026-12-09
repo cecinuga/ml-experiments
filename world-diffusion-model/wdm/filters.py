@@ -91,9 +91,14 @@ def fit_palette(frames: Sequence[Frame], k: int, seed: int = 0) -> np.ndarray:
 
 
 def posterize(img: Frame, centers: np.ndarray) -> Frame:
-    """Snap every pixel to its nearest palette colour."""
-    px = img.reshape(-1, 1, 3).astype(np.float32)
-    idx = ((px - centers[None]) ** 2).sum(-1).argmin(1)
+    """Snap every pixel to its nearest palette colour.
+
+    Works through 16384 pixels at a time, so the pixel-by-colour distance table stays
+    a few MB instead of growing with the image.
+    """
+    px, n = img.reshape(-1, 1, 3).astype(np.float32), 16384
+    idx = np.concatenate([((px[i:i + n] - centers[None]) ** 2).sum(-1).argmin(1)
+                          for i in range(0, max(len(px), 1), n)])
     return centers[idx].reshape(img.shape).clip(0, 255).astype(np.uint8)
 
 
