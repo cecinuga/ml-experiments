@@ -29,22 +29,15 @@ from wdm.baseline import classical_baseline, score
 from wdm.cache import load_test_case
 from wdm.metrics import known_answer_scores
 from wdm.pairs import iter_test_c, painting_ref
-from wdm.video import read_image, read_video
+from wdm.video import read_image
 
 
 def painting_cases(videos, paintings, rng, n, T=8):
     """(input clip, painting reference) pairs from held-out videos and paintings."""
-    done = 0
-    while done < n:
-        frames, _ = read_video(videos[int(rng.integers(len(videos)))], max_frames=600)
-        if len(frames) < T:
-            continue
-        start = int(rng.integers(0, len(frames) - T + 1))
-        clip = frames[start:start + T]
-        del frames                                     # the generator waits at yield: don't hold the video
+    for _ in range(n):
+        clip = _common.random_clip(videos, rng, T)
         painting = read_image(paintings[int(rng.integers(len(paintings)))], max_side=1024)
         yield clip, painting_ref(painting, rng)
-        done += 1
 
 
 def summarize(rows, systems):

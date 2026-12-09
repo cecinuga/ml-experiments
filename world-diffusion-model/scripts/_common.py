@@ -9,7 +9,7 @@ if str(ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from wdm.video import IMAGE_EXTS, VIDEO_EXTS, list_files  # noqa: E402
+from wdm.video import IMAGE_EXTS, VIDEO_EXTS, list_files, read_video  # noqa: E402
 
 
 def add_data_args(p, paintings: bool = True) -> None:
@@ -35,6 +35,16 @@ def train_mix(paintings) -> tuple[float, float, float]:
 
 def rng(args) -> np.random.Generator:
     return np.random.default_rng(args.seed)
+
+
+def random_clip(videos, rng: np.random.Generator, T: int = 8, max_frames: int = 600) -> list[np.ndarray]:
+    """T consecutive frames from a random start of a random video; a video shorter than T is
+    skipped and another one drawn. Only the clip is returned, so the decoded video is freed."""
+    while True:
+        frames, _ = read_video(videos[int(rng.integers(len(videos)))], max_frames=max_frames)
+        if len(frames) >= T:
+            start = int(rng.integers(0, len(frames) - T + 1))
+            return frames[start:start + T]
 
 
 def verdict(ok: bool, what: str) -> None:

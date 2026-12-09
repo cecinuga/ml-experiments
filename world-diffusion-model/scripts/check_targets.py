@@ -50,7 +50,7 @@ from wdm.filters import FILTER_NAMES, make_filter, sample_params
 from wdm.flow import backward_flows, carry, flow_move, rel_warp, source_flows, stabilize
 from wdm.metrics import gabor_stats
 from wdm.pairs import answer_alpha, random_crop
-from wdm.video import read_image, read_video
+from wdm.video import read_image
 
 
 def clip_gabor(frames) -> np.ndarray:
@@ -83,14 +83,8 @@ def main() -> None:
     rel, keep = defaultdict(list), defaultdict(list)   # keyed by (filter, alpha)
     visible_share = []
     moved = defaultdict(list)                          # flow-moved paintings
-    done = 0
-    while done < args.clips:
-        frames, _ = read_video(videos[int(rng.integers(len(videos)))], max_frames=300)
-        if len(frames) < 8:
-            continue
-        start = int(rng.integers(0, len(frames) - 7))
-        src = frames[start:start + 8]
-        del frames                                     # keep only the clip, not the whole video
+    for i in range(args.clips):
+        src = _common.random_clip(videos, rng, max_frames=300)
         flows, back = source_flows(src), backward_flows(src)
         visible_share.append(np.mean([m.mean() for _, m in flows]))
         g_src = clip_gabor(src)
@@ -112,8 +106,7 @@ def main() -> None:
             moved["detail"].append(grad_energy(b2[-1]) / max(grad_energy(b2[0]), 1e-6))
             moved["carry_rel"].append(rel_warp(carried, src, flows=flows))
             moved["carry_detail"].append(grad_energy(carried[-1]) / max(grad_energy(carried[0]), 1e-6))
-        done += 1
-        print(f"\rclips: {done}/{args.clips}", end="", flush=True)
+        print(f"\rclips: {i + 1}/{args.clips}", end="", flush=True)
 
     print(f"\n\nvisible pixels (flow sanity): {np.mean(visible_share):.1%} on average")
     print(f"means over {args.clips} clips; verdict at each filter's alpha, "
