@@ -21,7 +21,6 @@ import mimetypes
 import os
 import threading
 import time
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -73,6 +72,7 @@ class RunIndex:
 
 
 def _effective_status(meta: dict) -> str:
+    """The run's status, except that a "running" run silent for STALE_AFTER_S seconds is "stalled"."""
     status = meta.get("status", "running")
     if status == "running" and time.time() - float(meta.get("updated") or 0) > STALE_AFTER_S:
         return "stalled"
@@ -80,6 +80,7 @@ def _effective_status(meta: dict) -> str:
 
 
 def summarize(meta: dict) -> dict:
+    """What the run list shows: identity, progress, headline values and gate counts by status."""
     keep = ("id", "name", "experiment", "description", "tags", "created", "updated", "ended",
             "stage", "progress", "stages")
     out = {k: meta.get(k) for k in keep}
@@ -94,6 +95,8 @@ def summarize(meta: dict) -> dict:
 
 
 def make_handler(index: RunIndex, web_dir: Path):
+    """A request handler class serving the API for `index` and the built UI from `web_dir`."""
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "trainboard/0.1"
 
@@ -215,6 +218,7 @@ def make_handler(index: RunIndex, web_dir: Path):
 
 def serve(logdirs: list[str | os.PathLike], host: str = "127.0.0.1", port: int = 6006,
           web_dir: str | os.PathLike | None = None) -> None:
+    """Serve the dashboard for these log folders until Ctrl+C (binds to this machine only by default)."""
     dirs = [Path(d).resolve() for d in logdirs]
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)

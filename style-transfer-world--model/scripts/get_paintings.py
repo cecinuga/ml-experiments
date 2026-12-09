@@ -32,6 +32,7 @@ def get(url: str, timeout: int = 60) -> bytes:
 
 
 def search(page: int, limit: int = 100) -> dict:
+    """One page of the API's search for public-domain paintings, as parsed JSON."""
     q = {
         "q": "painting",
         "query[term][is_public_domain]": "true",

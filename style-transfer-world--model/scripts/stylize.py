@@ -22,21 +22,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stwm.data import read_image, read_video, write_image, write_video  # noqa: E402
-from stwm.metrics import rel_warp, sliced_w2  # noqa: E402
+from stwm.metrics import transfer_scores  # noqa: E402
 from stwm.pipeline import CandidateA, crop_to_multiple  # noqa: E402
-from stwm.train import edge_corr, grid_image  # noqa: E402
-from stwm.transfer import lam_to_alpha, rgb_to_lab, rho_to_alpha  # noqa: E402
-
-
-def scores(out: np.ndarray, src: np.ndarray, style: np.ndarray) -> dict:
-    lab = lambda a: rgb_to_lab(a.astype(np.float32) / 255).reshape(-1, 3)  # noqa: E731
-    s_lab = lab(style)
-    d_in, d_out = sliced_w2(lab(src), s_lab), sliced_w2(lab(out), s_lab)
-    return {
-        "flicker_rel_warp": rel_warp(list(out), list(src)),
-        "colour_distance_closed": 1 - d_out / max(d_in, 1e-6),
-        "edge_corr": float(np.mean([edge_corr(a, b) for a, b in zip(out[::4], src[::4])])),
-    }
+from stwm.train import grid_image  # noqa: E402
+from stwm.transfer import lam_to_alpha, rho_to_alpha  # noqa: E402
 
 
 def main() -> None:
@@ -66,16 +55,17 @@ def main() -> None:
     out_dir = Path(a.out)
     stem = f"{Path(a.video).stem}__{Path(a.style).stem}"
     report = {}
-    sheet_rows = [[f for f in src[:: max(1, len(src) // 4)][:4]]]
+    every = max(1, len(src) // 4)
+    sheet_rows = [list(src[::every][:4])]
     for alpha in alphas:
         res = model.stylize(src, style, alpha=alpha, colour=a.colour, eps=a.eps)
         tag = f"{stem}__a{alpha:.2f}"
         write_video(out_dir / f"{tag}.avi", list(res.frames), fps)
         write_video(out_dir / f"{tag}__side_by_side.avi", [np.concatenate([s, o], 1) for s, o in zip(src, res.frames)], fps)
-        sc = scores(res.frames, src, style)
-        sc.update(alpha=alpha, colour=res.colour, latent_w2_full=res.w2_latent)
-        report[f"{alpha:.2f}"] = sc
-        sheet_rows.append([f for f in res.frames[:: max(1, len(src) // 4)][:4]])
+        flicker, edges, closed = transfer_scores(res.frames, src, style)
+        report[f"{alpha:.2f}"] = sc = dict(flicker_rel_warp=flicker, colour_distance_closed=closed, edge_corr=edges,
+                                           alpha=alpha, colour=res.colour, latent_w2_full=res.w2_latent)
+        sheet_rows.append([f.copy() for f in res.frames[::every][:4]])  # copies: the clip itself can be freed
         print(f"alpha {alpha:.2f}: flicker {sc['flicker_rel_warp']:.3f} (gate <= 1.3), colour distance closed "
               f"{sc['colour_distance_closed']:.2f}, edges kept {sc['edge_corr']:.2f}  ->  {out_dir / (tag + '.avi')}")
     h = sheet_rows[0][0].shape[0]

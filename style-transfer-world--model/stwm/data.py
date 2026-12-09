@@ -29,7 +29,19 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 
+def to_tensor(frames: list[np.ndarray] | np.ndarray) -> torch.Tensor:
+    """RGB uint8 (..., H, W, 3), or a list of frames -> float (..., 3, H, W) in [0, 1]."""
+    arr = np.stack(frames) if isinstance(frames, list) else frames
+    return torch.from_numpy(np.ascontiguousarray(arr)).movedim(-1, -3).float() / 255
+
+
+def to_uint8(x: torch.Tensor) -> np.ndarray:
+    """float (..., 3, H, W) -> RGB uint8 (..., H, W, 3), rounded to the nearest level."""
+    return (x.detach().clamp(0, 1) * 255 + 0.5).byte().movedim(-3, -1).cpu().numpy()
+
+
 def list_files(dirs: list[str | Path], exts: set[str]) -> list[Path]:
+    """Files with these extensions: each entry is a file itself or a folder searched recursively. Sorted, unique."""
     out: list[Path] = []
     for d in dirs:
         d = Path(d)
@@ -41,6 +53,7 @@ def list_files(dirs: list[str | Path], exts: set[str]) -> list[Path]:
 
 
 def _resize_short(img: np.ndarray, short: int) -> np.ndarray:
+    """Resize so the short side is `short` px: area filter to shrink, bicubic to enlarge."""
     import cv2
 
     h, w = img.shape[:2]
@@ -108,6 +121,8 @@ def write_image(path: str | Path, img: np.ndarray) -> None:
 
 
 def cache_videos(files: list[Path], cache_dir: str | Path, short: int, max_frames: int, log=print) -> list[Path]:
+    """Decode each video once into <cache_dir>/videos/*.npy (short side `short`, at most max_frames frames);
+    videos under 8 frames are skipped. Returns the cached files."""
     out_dir = Path(cache_dir) / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = []
@@ -130,6 +145,7 @@ def cache_videos(files: list[Path], cache_dir: str | Path, short: int, max_frame
 
 
 def cache_paintings(files: list[Path], cache_dir: str | Path, short: int, log=print) -> list[Path]:
+    """Resize each painting once into <cache_dir>/paintings/*.npy; unreadable images are skipped."""
     out_dir = Path(cache_dir) / "paintings"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = []
@@ -152,6 +168,7 @@ def cache_paintings(files: list[Path], cache_dir: str | Path, short: int, log=pr
 
 
 def _smooth_noise(rng: np.random.Generator, h: int, w: int, cells: int, channels: int = 3) -> np.ndarray:
+    """Uniform noise on a cells x cells grid, bicubically upsampled to (h, w): smooth random colour."""
     import cv2
 
     small = rng.random((cells, cells, channels)).astype(np.float32)
@@ -263,11 +280,14 @@ class ClipSampler:
         return self._arrays[p]
 
     def sample(self, rng: np.random.Generator, kind: str | None = None) -> tuple[np.ndarray, str]:
+        """A clip and its kind ("video" or "painting"); with no kind, painting with probability painting_ratio."""
         if kind is None:
             kind = "painting" if rng.random() < self.painting_ratio else "video"
         return (self._painting(rng) if kind == "painting" else self._video(rng)), kind
 
     def _video(self, rng: np.random.Generator) -> np.ndarray:
+        """T frames at a random stride, one random crop (zoomed by `scale`) for all of them, random flip and
+        time reversal."""
         import cv2
 
         i = rng.choice(len(self.videos), p=self.vprob)
@@ -292,16 +312,16 @@ class ClipSampler:
         return np.ascontiguousarray(clip)
 
     def _painting(self, rng: np.random.Generator) -> np.ndarray:
+        """A random region of a random painting, maybe mirrored, moved by a fake camera path."""
         img = self._arr(self.paintings[int(rng.integers(len(self.paintings)))])
         H, W = img.shape[:2]
         # a region 1.5x the view, so the moving view never leaves the canvas
         r = int(min(H, W, round(1.5 * self.crop / rng.uniform(*self.scale))))
         y0, x0 = int(rng.integers(0, H - r + 1)), int(rng.integers(0, W - r + 1))
-        region = torch.from_numpy(np.ascontiguousarray(img[y0:y0 + r, x0:x0 + r])).permute(2, 0, 1)[None].float() / 255
+        region = to_tensor(img[y0:y0 + r, x0:x0 + r])[None]
         if rng.random() < 0.5:
             region = region.flip(-1)
-        frames = move_still(region, self.T, self.crop, rng, self.motion)
-        return (frames.clamp(0, 1) * 255 + 0.5).byte().permute(0, 2, 3, 1).numpy()
+        return to_uint8(move_still(region, self.T, self.crop, rng, self.motion))
 
 
 def move_still(region: torch.Tensor, T: int, out: int, rng: np.random.Generator, amount: float = 1.0) -> torch.Tensor:
@@ -354,5 +374,4 @@ class ClipStream(torch.utils.data.IterableDataset):
 def fixed_clips(sampler: ClipSampler, n: int, kind: str, seed: int) -> torch.Tensor:
     """A deterministic validation batch: (n, T, 3, H, W) float in [0, 1]."""
     rng = np.random.default_rng(seed)
-    clips = [sampler.sample(rng, kind)[0] for _ in range(n)]
-    return torch.from_numpy(np.stack(clips)).permute(0, 1, 4, 2, 3).float() / 255
+    return to_tensor([sampler.sample(rng, kind)[0] for _ in range(n)])

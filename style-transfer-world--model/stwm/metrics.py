@@ -1,4 +1,4 @@
-"""Measurements: reconstruction quality (PSNR, SSIM), flicker, style distance.
+"""Measurements: reconstruction quality (PSNR, SSIM), flicker, style and edge scores.
 
 The flicker metric is the one calibrated in the world-diffusion-model experiment: flow-warped
 error of the output relative to the source's own, each divided by its gradient
@@ -13,6 +13,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .transfer import rgb_to_lab
+
 
 def psnr(x: torch.Tensor, y: torch.Tensor) -> float:
     """Images in [0, 1]. +3 dB = half the mean squared error."""
@@ -21,11 +23,11 @@ def psnr(x: torch.Tensor, y: torch.Tensor) -> float:
 
 
 def _gauss_window(size: int = 11, sigma: float = 1.5, channels: int = 3, device=None, dtype=None):
+    """A normalised 2D Gaussian kernel, one copy per channel, for a depthwise convolution."""
     g = torch.arange(size, device=device, dtype=dtype) - size // 2
     g = torch.exp(-(g**2) / (2 * sigma**2))
     g = g / g.sum()
-    w = (g[:, None] * g[None, :]).expand(channels, 1, size, size).contiguous()
-    return w
+    return (g[:, None] * g[None, :]).expand(channels, 1, size, size).contiguous()
 
 
 def ssim(x: torch.Tensor, y: torch.Tensor, size: int = 11) -> torch.Tensor:
@@ -58,12 +60,44 @@ def sliced_w2(a: np.ndarray, b: np.ndarray, n_dir: int = 64, n: int = 8192, seed
     return float(np.sqrt(((qa - qb) ** 2).mean()))
 
 
+def lab_cloud(rgb: np.ndarray) -> np.ndarray:
+    """RGB pixels (..., 3), uint8 or float in [0, 1] -> (N, 3) Lab points."""
+    return rgb_to_lab(rgb.astype(np.float32) / 255 if rgb.dtype == np.uint8 else rgb).reshape(-1, 3)
+
+
+def colour_closed(out: np.ndarray, src: np.ndarray, style: np.ndarray) -> float:
+    """Share of the colour distance to the style that `out` closed, compared with `src` (all RGB):
+    1 - SWD(out, style) / SWD(src, style), sliced Wasserstein on Lab pixels."""
+    s = lab_cloud(style)
+    return 1 - sliced_w2(lab_cloud(out), s) / max(sliced_w2(lab_cloud(src), s), 1e-6)
+
+
+def edge_corr(a: np.ndarray, b: np.ndarray) -> float:
+    """Correlation of Sobel edge magnitudes of two RGB uint8 images: 1 = same edges."""
+    import cv2
+
+    def mag(im):
+        g = cv2.cvtColor(im, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        return np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)).ravel()
+
+    ma, mb = mag(a), mag(b)
+    return float(np.corrcoef(ma, mb)[0, 1]) if ma.std() > 0 and mb.std() > 0 else 0.0
+
+
+def transfer_scores(out: np.ndarray, src: np.ndarray, style: np.ndarray) -> tuple[float, float, float]:
+    """Candidate A's checks on a stylised clip, all RGB uint8 with src the same size as out:
+    (flicker relative to src, edges kept as the mean edge_corr of every 4th frame, colour distance closed)."""
+    edges = float(np.mean([edge_corr(a, b) for a, b in zip(out[::4], src[::4])]))
+    return rel_warp(list(out), list(src)), edges, colour_closed(out, src, style)
+
+
 # ---------------------------------------------------------------------------- flicker (OpenCV)
 
 _DIS = None
 
 
 def _flow(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """DIS optical flow from RGB frame a to b, (H, W, 2) in pixels."""
     import cv2
 
     global _DIS
@@ -75,6 +109,7 @@ def _flow(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _warp(img: np.ndarray, fl: np.ndarray) -> np.ndarray:
+    """Sample img where the flow points: out[y, x] = img[y + fl_y, x + fl_x] (bilinear, edges replicated)."""
     import cv2
 
     h, w = fl.shape[:2]
@@ -83,6 +118,7 @@ def _warp(img: np.ndarray, fl: np.ndarray) -> np.ndarray:
 
 
 def _visible(f_ab: np.ndarray, f_ba: np.ndarray) -> np.ndarray:
+    """Pixels where forward and backward flow agree and the flow lands inside the frame (not occluded)."""
     back = _warp(f_ba, f_ab)
     lhs = ((f_ab + back) ** 2).sum(-1)
     rhs = 0.01 * ((f_ab**2).sum(-1) + (back**2).sum(-1)) + 0.5
@@ -102,6 +138,7 @@ def source_flows(src: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
 
 
 def _warp_stats(frames, flows) -> tuple[float, float]:
+    """Mean flow-warped error between neighbouring frames and mean gradient energy, on visible pixels."""
     errs, grads = [], []
     for t, (f_ab, m) in enumerate(flows):
         if not m.any():

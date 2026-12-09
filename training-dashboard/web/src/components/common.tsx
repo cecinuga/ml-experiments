@@ -107,6 +107,7 @@ export function GoalChip({ goal }: { goal: Goal }) {
   );
 }
 
+/** Categorical colour of a run's slot; at most 8 runs are shown, so no colour is reused. */
 export function seriesColor(slot: number): string {
   return `var(--series-${(slot % 8) + 1})`;
 }

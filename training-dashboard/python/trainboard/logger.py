@@ -51,9 +51,7 @@ def _slug(text: str) -> str:
 def _clean(value: Any) -> Any:
     """Make a value JSON-safe: NaN and inf become None (JSON has no NaN), numpy and
     torch scalars become Python numbers, paths and other objects become strings."""
-    if value is None or isinstance(value, (bool, str)):
-        return value
-    if isinstance(value, int):
+    if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else None
@@ -71,6 +69,7 @@ def _clean(value: Any) -> Any:
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
+    """Write to a temp file, then rename over the target: a reader never sees half a file."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=1, allow_nan=False))
     os.replace(tmp, path)
@@ -121,6 +120,7 @@ class _SystemSampler:
         self._last_stat: tuple[int, int] | None = None
 
     def sample(self) -> dict[str, float]:
+        """Current readings; without psutil, CPU shares need two calls (they are differences over time)."""
         out: dict[str, float] = {}
         if self._ps is not None:
             out["system/process_cpu_percent"] = self._ps.cpu_percent(None)
@@ -326,12 +326,11 @@ class Run:
         trainable can be a bool or the number of trainable parameters.
         """
         if hasattr(params, "parameters"):
-            module = params
-            params = sum(p.numel() for p in module.parameters())
-            n_train = sum(p.numel() for p in module.parameters() if p.requires_grad)
-            trainable = n_train if trainable is True else (0 if trainable is False else trainable)
+            n_train = sum(p.numel() for p in params.parameters() if p.requires_grad)
+            params = sum(p.numel() for p in params.parameters())
         else:
-            trainable = int(params) if trainable is True else (0 if trainable is False else int(trainable))
+            n_train = int(params)
+        trainable = n_train if trainable is True else 0 if trainable is False else int(trainable)
         with self._lock:
             self.meta["models"] = [m for m in self.meta["models"] if m["name"] != name]
             self.meta["models"].append({"name": name, "role": role, "params": int(params),
@@ -357,6 +356,7 @@ class Run:
 
     def start_stage(self, name: str, total_steps: int | None = None, title: str | None = None,
                     description: str = "") -> None:
+        """Mark a stage running (declaring it if needed); step, speed and ETA restart from zero."""
         with self._lock:
             st = self._find_stage(name)
             if st is None:
@@ -374,6 +374,7 @@ class Run:
         self.event(f"Stage '{st['title']}' started.", level="info")
 
     def end_stage(self, name: str | None = None, status: str = "done") -> None:
+        """Close a stage (default: the current one) as done, or with another status such as "failed"."""
         with self._lock:
             name = name or self.meta["stage"]
             st = self._find_stage(name) if name else None
@@ -385,6 +386,7 @@ class Run:
         self.event(f"Stage '{st['title']}' {status}.", level="info" if status == "done" else "warn")
 
     def _update_rate(self, step: int) -> None:
+        """Smoothed steps/s (moving average, updated at most once a second) and the ETA it implies."""
         t = _now()
         if self._rate is None:
             self._rate = (t, step, None)  # type: ignore[assignment]
@@ -491,6 +493,7 @@ class Run:
             self._flush(force=True)
 
     def finish(self, status: str = "done") -> None:
+        """Set the final status, log it and close the files. Calling it again does nothing."""
         if self._closed:
             return
         self._stop.set()
@@ -501,9 +504,7 @@ class Run:
             self.meta["status"] = status
             self.meta["ended"] = _now()
             self.meta["progress"]["eta_s"] = None
-            rec = {"t": _now(), "level": "info" if status == "done" else "warn",
-                   "msg": f"Run {status}.", "stage": self.meta["stage"]}
-            self._files["events"].write(json.dumps(rec) + "\n")
+            self.event(f"Run {status}.", level="info" if status == "done" else "warn")
             self._flush(force=True)
             for f in self._files.values():
                 f.close()
@@ -515,6 +516,7 @@ class Run:
 
 
 def read_run(run_dir: str | os.PathLike) -> dict | None:
+    """The run.json of a run folder, or None if it is missing or unreadable."""
     p = Path(run_dir) / "run.json"
     try:
         return json.loads(p.read_text())

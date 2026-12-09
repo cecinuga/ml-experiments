@@ -38,7 +38,7 @@ FRAME = re.compile(r"(?:^|/)JPEGImages/480p/([^/]+)/(\d+)\.jpg$")
 
 
 class NoRanges(Exception):
-    pass
+    """The server does not answer HTTP Range requests."""
 
 
 class RemoteZip(io.RawIOBase):
@@ -101,6 +101,8 @@ class RemoteZip(io.RawIOBase):
 
 
 def open_zip(url: str, cache: Path) -> tuple[zipfile.ZipFile, RemoteZip | None]:
+    """The zip read in place with Range requests or, if the server cannot do ranges, downloaded once into
+    `cache`. Returns the zip and the remote reader (None when the zip is local)."""
     local = cache / url.rsplit("/", 1)[-1]
     if not local.exists():
         try:
@@ -122,6 +124,7 @@ def open_zip(url: str, cache: Path) -> tuple[zipfile.ZipFile, RemoteZip | None]:
 
 
 def frames_by_sequence(zf: zipfile.ZipFile) -> dict[str, list[zipfile.ZipInfo]]:
+    """The JPEG frames of every 480p sequence in the zip, in frame order."""
     seqs: dict[str, list[zipfile.ZipInfo]] = {}
     for info in zf.infolist():
         m = FRAME.search(info.filename)
@@ -133,6 +136,7 @@ def frames_by_sequence(zf: zipfile.ZipFile) -> dict[str, list[zipfile.ZipInfo]]:
 
 
 def write_clip(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], path: Path, fps: float, quality: int) -> int:
+    """Write the frames to an MJPG .avi at this JPEG quality; returns the number of frames."""
     writer = None
     for info in infos:
         img = cv2.imdecode(np.frombuffer(zf.read(info), np.uint8), cv2.IMREAD_COLOR)
