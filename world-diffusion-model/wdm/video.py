@@ -15,14 +15,18 @@ def list_files(root: str | Path, exts: set[str]) -> list[Path]:
 
 
 def resize_crop(frame: np.ndarray, size: int = 256) -> np.ndarray:
-    """Resize the short side to `size`, then centre-crop to size x size."""
+    """Resize the short side to `size`, then centre-crop to size x size.
+
+    The crop is copied out, so a stored frame doesn't keep the whole resized image alive
+    (for 16:9 video that is 78% more memory per frame).
+    """
     h, w = frame.shape[:2]
     s = size / min(h, w)
     nh, nw = max(size, round(h * s)), max(size, round(w * s))
     interp = cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR
     frame = cv2.resize(frame, (nw, nh), interpolation=interp)
     y0, x0 = (nh - size) // 2, (nw - size) // 2
-    return frame[y0:y0 + size, x0:x0 + size]
+    return frame[y0:y0 + size, x0:x0 + size].copy()
 
 
 def read_video(path: str | Path, size: int = 256, max_frames: int = 600,
