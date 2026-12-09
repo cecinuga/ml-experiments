@@ -1,5 +1,7 @@
 """Classical style and content metrics. No neural network anywhere."""
 
+from concurrent import futures
+
 import cv2
 import numpy as np
 from skimage.metrics import structural_similarity
@@ -27,10 +29,20 @@ GABOR_KERNELS = [
 
 
 def gabor_stats(img: np.ndarray) -> np.ndarray:
-    """Texture descriptor: mean and std of |Gabor response| per kernel (48 numbers)."""
+    """Texture descriptor: mean and std of |Gabor response| per kernel (48 numbers).
+
+    The 24 filters run in a few threads (OpenCV and NumPy release the GIL), and each
+    response is reduced as soon as it exists instead of all 24 being kept at once.
+    """
     g = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
-    r = [np.abs(cv2.filter2D(g, -1, k)) for k in GABOR_KERNELS]
-    return np.array([x.mean() for x in r] + [x.std() for x in r])
+
+    def mean_std(k):
+        r = np.abs(cv2.filter2D(g, -1, k))
+        return r.mean(), r.std()
+
+    with futures.ThreadPoolExecutor(4) as pool:
+        stats = list(pool.map(mean_std, GABOR_KERNELS))
+    return np.array([m for m, _ in stats] + [s for _, s in stats])
 
 
 def gabor_distance(frames: list[np.ndarray], ref: np.ndarray) -> float:
