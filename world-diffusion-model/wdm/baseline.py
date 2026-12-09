@@ -53,15 +53,16 @@ def classical_baseline(source: Sequence[np.ndarray], ref: np.ndarray,
 def score(out: Sequence[np.ndarray], src: Sequence[np.ndarray], ref: np.ndarray) -> dict:
     """Every Phase 1 metric for one stylized clip. The source's flows are computed once
     and shared by both flicker scores."""
+    out, src = list(out), list(src)
     ref_lab = lab_px(ref)
-    ssim_l, edge_f1 = clip_content_scores(list(out), list(src))
+    ssim_l, edge_f1 = clip_content_scores(out, src)
     scores = {
         "lab_swd": float(np.mean([swd(lab_px(f), ref_lab) for f in out])),
-        "gabor_dist": gabor_distance(list(out), ref),
+        "gabor_dist": gabor_distance(out, ref),
         "ssim_l": ssim_l,
         "edge_f1": edge_f1,
     }
-    flows = source_flows(list(src))
-    scores["rel_warp"] = rel_warp(list(out), list(src), flows=flows)          # contrast-normalized
-    scores["rel_warp_raw"] = rel_warp(list(out), list(src), normalize=False, flows=flows)
+    flows = source_flows(src)
+    scores["rel_warp"] = rel_warp(out, src, flows=flows)          # contrast-normalized
+    scores["rel_warp_raw"] = rel_warp(out, src, normalize=False, flows=flows)
     return scores
