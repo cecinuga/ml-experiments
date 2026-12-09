@@ -2,7 +2,9 @@
 name = "trainboard"
 version = "0.1.0"
 description = "A tiny training logger (files on disk) plus a localhost dashboard to watch runs live"
-readme = "../README.md"
+# setuptools only reads files inside this directory, so the package has its own short
+# README; the full one is ../README.md.
+readme = "README.md"
 requires-python = ">=3.10"
 # The logger and the server use only the standard library, so any experiment can
 # depend on this package without pulling anything else in. psutil is optional:

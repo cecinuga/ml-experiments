@@ -23,9 +23,7 @@ step, ordered by how much they learn: a closed-form transport map (this code); m
 content + style + time energy at inference; a small convolutional residual predictor with a
 strength knob; a convolutional flow-matching model. The closed-form map goes first because it
 needs the least data and training, and it answers the question the others depend on: does a
-frozen, self-supervised latent space carry style at all? (The research notes call these four
-designs Candidates A to D.)
-
+frozen, self-supervised latent space carry style at all?
 ## Quick start
 
 ```bash
