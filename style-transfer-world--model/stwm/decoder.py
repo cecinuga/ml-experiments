@@ -86,7 +86,7 @@ class CausalDecoder(nn.Module):
                 up = self.ups[i]
                 x = F.interpolate(up["pw"](x), scale_factor=2, mode="bilinear", align_corners=False)
                 x = F.gelu(up["dw"](x))
-        return self.head(x), new_state
+        return self.head(x).contiguous(), new_state  # plain NCHW frames, whatever layout was used inside
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         """(B, T, C, h, w) -> (B, T, 3, 8h, 8w). Frames are decoded in order, carrying the block features."""

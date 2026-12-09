@@ -31,10 +31,11 @@ class LayerNorm2d(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        mu = x.mean(1, keepdim=True)
-        var = (x - mu).pow(2).mean(1, keepdim=True)
-        x = (x - mu) / torch.sqrt(var + self.eps)
-        return x * self.weight[:, None, None] + self.bias[:, None, None]
+        # One fused kernel on a channels-last view: the same normalisation as the textbook
+        # mean / variance / divide sequence, but it keeps only the per-position mean and
+        # 1/std for the backward pass instead of five full-size intermediate tensors. On a
+        # channels-last input (the decoder) the permutes are free; the result keeps that layout.
+        return F.layer_norm(x.permute(0, 2, 3, 1), x.shape[1:2], self.weight, self.bias, self.eps).permute(0, 3, 1, 2)
 
 
 class BlurPool(nn.Module):
