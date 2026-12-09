@@ -1,4 +1,4 @@
-"""Candidate A of the attention-free style-transfer world model.
+"""STWM, the Style Transfer World Model: attention-free video style transfer.
 
 Frozen open-weight convolutional encoder -> clip-level Gaussian optimal transport in
 latent space (zero weights, one knob) -> causal convolutional decoder trained by

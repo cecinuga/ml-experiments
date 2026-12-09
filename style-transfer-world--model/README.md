@@ -1,7 +1,7 @@
-# Style transfer world model, Candidate A
+# STWM: Style Transfer World Model
 
-Video style transfer with **no attention, no labels and no paired data**, built as the first
-rung of an attention-free "style transfer world model":
+STWM is video style transfer with **no attention, no labels and no paired data**, built as an
+attention-free "style transfer world model":
 
 ```
 frames ──E (frozen)──► latents ──T_α (closed form)──► stylised latents ──D (trained)──► frames ──colour finish──► output
@@ -12,18 +12,19 @@ style  ──E (frozen)──► latent cloud ──┘ (fits T once per clip)
 |---|---|---|---|
 | **E**, encoder | ConvNeXt-V2 Tiny, stages 0-1 (192 channels at 1/8 resolution) | 1.24M | open weights (FCMAE, self-supervised), frozen |
 | **T_α**, transfer | Gaussian optimal-transport map between latent clouds | 0 | computed per clip, in closed form |
-| **D**, decoder | causal convolutional decoder | 1.27M | **trained here**: the only training Candidate A needs |
-| P_dyn, world model | convolutional next-latent predictor | 2.3M | optional (`train.py dynamics`); not used by Candidate A |
+| **D**, decoder | causal convolutional decoder | 1.27M | **trained here**: the only training STWM needs |
+| P_dyn, world model | convolutional next-latent predictor | 2.3M | optional (`train.py dynamics`); not used by the closed-form transfer |
 
 Everything trains and runs on a CPU. Training is watched live in a local dashboard
 ([`../training-dashboard`](../training-dashboard)), shared with other experiments.
 
-**Why "Candidate A".** It is the cheapest of four designs for the same model, ordered by how
-much they learn: **A** moves latents with a closed-form transport map (this folder); **B**
-minimises a content + style + time energy at inference; **C** learns a small convolutional
-residual predictor with a strength knob; **D** is a convolutional flow-matching model. A goes
-first because it needs the least data and training, and it answers the question the others
-depend on: does a frozen, self-supervised latent space carry style at all?
+**Where this version sits.** The research behind STWM laid out four ways to do the transfer
+step, ordered by how much they learn: a closed-form transport map (this code); minimising a
+content + style + time energy at inference; a small convolutional residual predictor with a
+strength knob; a convolutional flow-matching model. The closed-form map goes first because it
+needs the least data and training, and it answers the question the others depend on: does a
+frozen, self-supervised latent space carry style at all? (The research notes call these four
+designs Candidates A to D.)
 
 ## Quick start
 
@@ -39,7 +40,7 @@ uv run scripts/get_paintings.py --count 600  # -> data/paintings (or drop your o
 # the dashboard, in a second terminal (build the UI once: see ../training-dashboard/README.md)
 uv run trainboard serve --logdir runs        # -> http://localhost:6006
 
-# train the decoder (the only training stage of Candidate A); the first run downloads the
+# train the decoder (the only training stage of STWM); the first run downloads the
 # frozen encoder's weights (about 110 MB) from the Hugging Face hub
 uv run scripts/train.py decoder              # stop any time; resume with --resume checkpoints/decoder/<run>/last.pt
 
@@ -166,7 +167,7 @@ which needs no labels: encode a clip with the frozen E, decode, compare with the
 | jepa (fallback) | effective rank / channels > 0.25, gain over copy > 1.05 | no collapse, real dynamics |
 
 The dashboard shows each gate with its value and threshold, next to the curves that feed it,
-and a "Candidate A preview" image every few hundred steps: a held-out clip stylised with a
+and an "STWM preview" image every few hundred steps: a held-out clip stylised with a
 held-out painting by the decoder as it is at that moment.
 
 ## Cost
@@ -186,10 +187,10 @@ Memory: about 4.5 GB peak RAM for training at the defaults (measured peak reside
 
 ## What is still open
 
-* Candidate A has not been trained on real data yet: everything here has been run end to end
+* STWM has not been trained on real data yet: everything here has been run end to end
   on synthetic data only (tests and smoke runs). The first real decoder run is the next step.
 * Style here is second-order statistics of 8-px cells. Brush strokes larger than a latent cell
-  are out of reach by construction; Candidates B and C (energy minimisation at
+  are out of reach by construction; the learned transfer variants (energy minimisation at
   inference, then a small learned predictor) address that.
 * The ConvNeXt downsampling layers are stride-2 patchify convolutions without a blur filter,
   so sub-pixel motion can alias a little. The flicker gate will tell whether it matters.
@@ -197,7 +198,7 @@ Memory: about 4.5 GB peak RAM for training at the defaults (measured peak reside
 ## Layout
 
 ```
-configs/      candidate_a.toml (default), smoke.toml (2-minute synthetic check), jepa_scratch.toml (fallback)
+configs/      stwm.toml (default), smoke.toml (2-minute synthetic check), jepa_scratch.toml (fallback)
 scripts/      train.py, stylize.py, evaluate.py, get_davis.py, get_paintings.py
 tests/        transfer maths (incl. warp commutation), causality, SIGReg, data, end to end
 stwm/
@@ -209,7 +210,7 @@ stwm/
   dynamics.py   P_dyn, the next-latent predictor
   sigreg.py     SIGReg and the effective rank, for the JEPA fallback
   transfer.py   Gaussian optimal transport in latent space and the Lab colour finish
-  pipeline.py   CandidateA: a checkpoint in, a stylised clip out, in two streaming passes
+  pipeline.py   the STWM class: a checkpoint in, a stylised clip out, in two streaming passes
   metrics.py    every score in one place: PSNR, SSIM, sliced W2, flicker, edges, colour closed
   train.py      the three stages (decoder, dynamics, jepa) on shared helpers for setup, resume,
                 optimiser, update step and checkpoints

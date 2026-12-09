@@ -1,7 +1,7 @@
 [project]
 name = "style-transfer-world-model"
 version = "0.1.0"
-description = "Candidate A: attention-free, label-free video style transfer in a JEPA-style latent space"
+description = "STWM (Style Transfer World Model): attention-free, label-free video style transfer in a JEPA-style latent space"
 readme = "README.md"
 # Its own project, not part of the repo-root one (which pins Python >= 3.14 and a local path dependency).
 requires-python = ">=3.11"

@@ -1,4 +1,4 @@
-"""Candidate A: style transfer as closed-form optimal transport in latent space. Zero weights.
+"""STWM's transfer step: style transfer as closed-form optimal transport in latent space. Zero weights.
 
 The theory in four lines (details in the README):
 

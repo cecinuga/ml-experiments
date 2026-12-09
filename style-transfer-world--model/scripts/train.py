@@ -1,6 +1,6 @@
 """Train one stage and watch it live in the dashboard.
 
-  uv run scripts/train.py decoder                      # Candidate A's only training stage
+  uv run scripts/train.py decoder                      # STWM's only training stage
   uv run scripts/train.py decoder --resume checkpoints/decoder/<run>/last.pt
   uv run scripts/train.py dynamics                     # optional world-model probe
   uv run scripts/train.py jepa                         # fallback: train the encoder from scratch
@@ -22,7 +22,7 @@ from stwm.train import train_decoder, train_dynamics, train_jepa  # noqa: E402
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("stage", choices=["decoder", "dynamics", "jepa"])
-    p.add_argument("--config", default="configs/candidate_a.toml")
+    p.add_argument("--config", default="configs/stwm.toml")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                    help="override a config value, e.g. --set decoder.lr=5e-4 (repeatable)")
     p.add_argument("--resume", default=None, help="a last.pt checkpoint of the same stage")

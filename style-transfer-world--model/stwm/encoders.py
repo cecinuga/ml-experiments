@@ -1,6 +1,6 @@
 """The encoder E: frames (and the style image) -> latent maps at 1/8 resolution.
 
-Candidate A needs one encoder that turns both the video and the style image into
+STWM needs one encoder that turns both the video and the style image into
 clouds of feature vectors living in the same space. Three ways to get it, in the
 order this project tries them ("train only when really necessary"):
 
