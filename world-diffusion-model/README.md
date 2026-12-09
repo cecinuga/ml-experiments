@@ -213,8 +213,25 @@ in Phase 4; 1.0 until then). The torch twins (`strip_t`, `lab_t`, `gabor_t`,
 `warp_t`, `grad_energy_t`) are tested against their NumPy originals, and
 `torch.autograd.gradcheck` runs on the whole energy on a tiny clip.
 
+## Speed and memory
+
+On a 4-core CPU with 854×480 videos, `check_targets.py` takes about 8 s per
+clip (`--clips 40` in about 5 minutes) and `score_baseline.py` about 10 s for
+one clip and two test cases, with a peak of 130 to 190 MB of RAM. The Gabor
+texture statistics are about half of the time, the flicker metric most of the
+rest. What keeps it there:
+
+- the 24 Gabor filters run on 4 threads, and each response is reduced as soon
+  as it exists instead of all 24 being kept;
+- the scripts decode at most 300 (`check_targets.py`) or 600 frames of a video
+  at 256 px and keep only the 8-frame clip;
+- `score()` computes the source's optical flow once for both flicker scores;
+- stabilization converts each frame to uint8 as it goes, and posterize assigns
+  colours in blocks of 16384 pixels.
+
 ## Not run yet
 
-`check_encoder.py`, `fit_pca.py`, `build_cache.py` and `tests/test_energy.py`
-need torch. The cache, test-set and PCA logic is tested with a fake encoder;
-the real hub model is first loaded in step 1.
+`fit_pca.py` and `build_cache.py` haven't run on the real encoder: the cache,
+test-set and PCA logic is tested with a fake encoder. `check_encoder.py` passes
+on a CPU (shape, token order, gradients reaching the input), and
+`tests/test_energy.py` runs whenever torch is installed.
