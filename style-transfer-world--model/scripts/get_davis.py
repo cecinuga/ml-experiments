@@ -1,8 +1,13 @@
 """Download a few DAVIS 2017 clips into data/videos. Standalone: needs only numpy and OpenCV.
 
   python scripts/get_davis.py                                  # 12 calm clips -> data/videos
+  python scripts/get_davis.py --count 30                       # 30 clips: the 12 calm ones, then A to Z
   python scripts/get_davis.py --sequences bear boat --out data/eval/videos
   python scripts/get_davis.py --list                           # names of all 90 clips
+
+--count N makes sure the output folder holds N DAVIS clips, like get_paintings.py:
+clips already there count, so running it again with a larger N only adds the
+difference. It takes the 12 calm clips first, then the others in alphabetical order.
 
 DAVIS 2017 (Pont-Tuset et al., davischallenge.org) ships each clip as a folder
 of 480p JPEG frames, all inside one zip of several hundred MB. A zip keeps its
@@ -149,9 +154,20 @@ def write_clip(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], path: Path, fp
     return len(infos)
 
 
+def pick_by_count(available: list[str], have: set[str], count: int) -> list[str]:
+    """The clips to download so that `count` clips are on disk: the calm DEFAULT ones first, then the rest
+    alphabetically, skipping the ones in `have` (which already count towards the total)."""
+    order = [s for s in DEFAULT if s in available] + sorted(s for s in available if s not in DEFAULT)
+    missing = count - len(have)
+    return [s for s in order if s not in have][:max(missing, 0)]
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--sequences", nargs="+", default=DEFAULT, help="DAVIS clip names (default: 12 calm ones)")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--sequences", nargs="+", default=None, help="DAVIS clip names (default: 12 calm ones)")
+    which.add_argument("--count", type=int, default=None,
+                       help="how many clips the output folder should hold (the 12 calm ones first, then A to Z)")
     p.add_argument("--out", default="data/videos")
     p.add_argument("--url", default=URL)
     p.add_argument("--cache", default="data/davis", help="where the whole zip goes if ranges don't work")
@@ -164,13 +180,23 @@ def main() -> None:
     if args.list:
         print(" ".join(sorted(seqs)))
         return
-    unknown = [s for s in args.sequences if s not in seqs]
-    if unknown:
-        sys.exit(f"not in this zip: {', '.join(unknown)}. Run with --list to see the names.")
-
     out = Path(args.out)
+    if args.count is not None:
+        if args.count < 1:
+            sys.exit("--count must be at least 1")
+        have = {s for s in seqs if (out / f"davis-{s}.avi").exists()}
+        names = pick_by_count(list(seqs), have, args.count)
+        if args.count > len(seqs):
+            print(f"this zip has {len(seqs)} clips: fetching all of them, not {args.count}")
+        print(f"{len(have)} DAVIS clips already in {out}, {len(names)} to fetch")
+    else:
+        names = args.sequences or DEFAULT
+        unknown = [s for s in names if s not in seqs]
+        if unknown:
+            sys.exit(f"not in this zip: {', '.join(unknown)}. Run with --list to see the names.")
+
     out.mkdir(parents=True, exist_ok=True)
-    for name in args.sequences:
+    for name in names:
         path = out / f"davis-{name}.avi"
         if path.exists():
             print(f"{path} exists, skipped")
