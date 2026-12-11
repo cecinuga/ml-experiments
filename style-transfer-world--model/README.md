@@ -29,6 +29,7 @@ frozen, self-supervised latent space carry style at all?
 ```bash
 cd style-transfer-world--model
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, the dashboard
+cp .env.example .env                         # optional: your Hugging Face token in HF_TOKEN (stwm/hub.py)
 
 # data: a few DAVIS clips and a few hundred public-domain paintings
 uv run scripts/get_davis.py                  # 12 calm clips -> data/videos (skip if ../world-diffusion-model/data/videos exists)
@@ -39,7 +40,8 @@ uv run scripts/get_paintings.py --count 600  # -> data/paintings (or drop your o
 uv run trainboard serve --logdir runs        # -> http://localhost:6006
 
 # train the decoder (the only training stage of STWM); the first run downloads the
-# frozen encoder's weights (about 110 MB) from the Hugging Face hub
+# frozen encoder's weights (about 110 MB) from the Hugging Face hub, later runs load
+# them from the local cache without a network request
 uv run scripts/train.py decoder              # stop any time; resume with --resume checkpoints/decoder/<run>/last.pt
 
 # stylise, one knob
