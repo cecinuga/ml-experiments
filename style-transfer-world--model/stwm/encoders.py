@@ -79,7 +79,14 @@ class ConvNeXtV2Encoder(Encoder):
         super().__init__()
         import timm
 
-        self.body = timm.create_model(variant, pretrained=pretrained, features_only=True, out_indices=(stage,))
+        from .hub import timm_weights
+
+        # The weights file resolved here (local cache first, download only on a miss) and handed to timm,
+        # which would otherwise ask the hub for the latest revision on every load.
+        weights = timm_weights(variant) if pretrained else None
+        overlay = dict(file=str(weights)) if weights else None
+        self.body = timm.create_model(variant, pretrained=pretrained, features_only=True, out_indices=(stage,),
+                                      pretrained_cfg_overlay=overlay)
         ch = self.body.feature_info.channels()[-1]
         stride = self.body.feature_info.reduction()[-1]
         self.info = EncoderInfo(

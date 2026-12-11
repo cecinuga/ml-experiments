@@ -4,3 +4,6 @@ cache/
 checkpoints/
 runs/
 outputs/
+
+# Local secrets (HF_TOKEN): copy .env.example to .env
+.env

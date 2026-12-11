@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.26",
     "opencv-python-headless>=4.9",
     "trainboard",                 # the training dashboard, ../training-dashboard
+    "python-dotenv>=1.0",         # HF_TOKEN and HF_HUB_CACHE from .env (stwm/hub.py)
 ]
 
 [project.optional-dependencies]
