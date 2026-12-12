@@ -24,40 +24,208 @@ content + style + time energy at inference; a small convolutional residual predi
 strength knob; a convolutional flow-matching model. The closed-form map goes first because it
 needs the least data and training, and it answers the question the others depend on: does a
 frozen, self-supervised latent space carry style at all?
+
+**Contents:** [Quick start](#quick-start) · [Usage](#usage) (setup, data, training, stylising,
+evaluating, tests) · [How it works](#how-it-works) · [Cost](#cost) ·
+[What is still open](#what-is-still-open) · [Layout](#layout) · [References](#references)
+
 ## Quick start
 
 ```bash
 cd style-transfer-world--model
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, the dashboard
-cp .env.example .env                         # optional: your Hugging Face token in HF_TOKEN (stwm/hub.py)
+cp .env.example .env                         # optional: a Hugging Face token (Setup, below)
 
-# data: a few DAVIS clips and a few hundred public-domain paintings
-uv run scripts/get_davis.py                  # 12 calm clips -> data/videos (skip if ../world-diffusion-model/data/videos exists)
-uv run scripts/get_davis.py --count 40       # or more: the 12 calm clips first, then A to Z (90 in total)
-uv run scripts/get_paintings.py --count 600  # -> data/paintings (or drop your own images there)
+uv run scripts/get_davis.py                  # 12 calm DAVIS clips -> data/videos
+uv run scripts/get_paintings.py              # 600 public-domain paintings -> data/paintings
 
-# the dashboard, in a second terminal (build the UI once: see ../training-dashboard/README.md)
-uv run trainboard serve --logdir runs        # -> http://localhost:6006
+uv run trainboard serve --logdir runs        # the dashboard, in a second terminal -> http://localhost:6006
+uv run scripts/train.py decoder              # the only training STWM needs (8 to 11 h on a 4-core CPU)
 
-# train the decoder (the only training stage of STWM); the first run downloads the
-# frozen encoder's weights (about 110 MB) from the Hugging Face hub, later runs load
-# them from the local cache without a network request
-uv run scripts/train.py decoder              # stop any time; resume with --resume checkpoints/decoder/<run>/last.pt
-
-# stylise, one knob
-uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg --alpha 0.6
-uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1    # contact sheet of the knob
-uv run scripts/stylize.py --video ... --style ... --bands 0 2 8                # multi-band: one map per blur band
-
-# check the gates on held-out videos and styles (shows up in the dashboard too)
-uv run scripts/evaluate.py
-
-uv run pytest                                # 40 tests, ~25 s, synthetic data only
+uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg
+uv run scripts/evaluate.py                   # the gates, on held-out videos and styles
 ```
 
-A two-minute check of the whole path on procedural data, before downloading anything:
-`uv run scripts/train.py decoder --config configs/smoke.toml` (random encoder weights; it
-proves the plumbing and fills the dashboard, it learns nothing useful).
+Before downloading anything, `uv run scripts/train.py decoder --config configs/smoke.toml` runs the
+whole path in two minutes on procedural data (random encoder weights: it proves the plumbing and
+fills the dashboard, it learns nothing useful).
+
+## Usage
+
+Every script prints its options with `--help`. The tables below are the same options, with notes.
+
+### Setup
+
+```bash
+uv sync --extra dev        # PyTorch (CPU wheels), timm, OpenCV, the dashboard, pytest
+cp .env.example .env       # optional, see below
+```
+
+With an NVIDIA GPU, delete the two `pytorch-cpu` lines under `[tool.uv.sources]` in
+`pyproject.toml` first (PyPI's default wheels include CUDA), then pass `--device cuda` to the scripts
+(`--set run.device=cuda` for training and evaluation).
+
+The frozen encoder's weights (about 110 MB) are downloaded from the Hugging Face hub the first
+time they are needed, then read from the local cache with no network request (`stwm/hub.py`).
+Two optional settings, read from `.env` (a variable already set in the shell wins over the file):
+
+| Variable | What it does |
+|---|---|
+| `HF_TOKEN` | Hugging Face access token ([settings/tokens](https://huggingface.co/settings/tokens), "read" is enough). Used only when the weights are not cached yet; lifts the anonymous rate limit. |
+| `HF_HUB_CACHE` | Where downloaded weights are kept (default `~/.cache/huggingface/hub`). |
+
+**Dashboard.** Build the UI once (see [`../training-dashboard/README.md`](../training-dashboard/README.md)),
+then run `uv run trainboard serve --logdir runs` **from this folder** and open http://localhost:6006.
+`uv run` uses the nearest `pyproject.toml` up the tree, and this folder's is the one that installs
+the dashboard with PyTorch.
+
+### Data: `get_davis.py`, `get_paintings.py`
+
+```bash
+uv run scripts/get_davis.py                    # 12 calm DAVIS 2017 clips -> data/videos
+uv run scripts/get_davis.py --count 40         # 40 clips: the 12 calm ones first, then A to Z (90 in total)
+uv run scripts/get_davis.py --list             # the names of all clips
+uv run scripts/get_paintings.py --count 600    # public-domain paintings -> data/paintings
+```
+
+| `get_davis.py` | Default | What it does |
+|---|---|---|
+| `--sequences NAME ...` | the 12 calm clips | clips by name, as `--list` prints them |
+| `--count N` | | how many clips `--out` should hold; clips already there count, so a larger N only adds the difference |
+| `--list` | | print the names of all clips and exit |
+| `--out DIR` | `data/videos` | where the clips go |
+| `--quality Q` | 95 | JPEG quality of each stored frame |
+| `--url URL` | the official 480p zip | where DAVIS comes from |
+| `--cache DIR` | `data/davis` | where the whole zip goes if the server does not do range requests |
+
+DAVIS ships one zip of several hundred MB. The script reads it in place with HTTP range requests
+and fetches only the clips asked for, a few MB each; without range support it downloads the zip
+once into `--cache`. Clips are stored as MJPG `.avi`, one JPEG per frame: an mp4 codec's artefacts
+change from frame to frame, a flicker of their own that the evaluation would count. DAVIS is for
+research use. The config also reads `../world-diffusion-model/data/videos` if it exists.
+
+| `get_paintings.py` | Default | What it does |
+|---|---|---|
+| `--count N` | 600 | how many paintings `--out` should hold (existing ones count) |
+| `--out DIR` | `data/paintings` | where they go, with `SOURCES.csv` (title, artist, id of every image) |
+| `--width PX` | 843 | image width; 843 is the size the museum caches, so it is the fastest |
+| `--delay S` | 1.0 | seconds between requests; the API asks for at least 1 |
+
+The design wants a few hundred to two thousand paintings: the decoder must learn to draw painted
+textures, and validation needs held-out styles. The script takes only works the Art Institute of
+Chicago's API marks public domain (CC0 images) and of type "Painting". Any folder of images works
+just as well: drop your own into `data/paintings`.
+
+### Training: `train.py`
+
+```bash
+uv run scripts/train.py decoder                                    # STWM's only training stage
+uv run scripts/train.py decoder --resume checkpoints/decoder/RUN/last.pt
+uv run scripts/train.py decoder --config configs/smoke.toml        # two-minute check on synthetic data
+uv run scripts/train.py decoder --set decoder.batch_clips=4        # half the memory
+```
+
+| Stage | What it trains | Needed? |
+|---|---|---|
+| `decoder` | D, from the frozen encoder's latents back to frames | yes: the only training STWM needs |
+| `dynamics` | P_dyn, the next-latent predictor | optional: a probe of how predictable the latent is |
+| `jepa` | the encoder from scratch, as a JEPA world model | fallback, only if the frozen encoder fails the decoder's gates |
+
+| Option | Default | What it does |
+|---|---|---|
+| `--config PATH` | `configs/stwm.toml` | the config; every key and its default is in `stwm/config.py` |
+| `--set KEY=VALUE` | | override one config value (repeatable), e.g. `--set decoder.lr=5e-4` |
+| `--resume PATH` | | continue from a `last.pt` of the same stage, in the same dashboard run |
+| `--decoder PATH` | `checkpoints/decoder.pt` | `dynamics` only: reuse this decoder's latent statistics |
+
+Every stage writes `checkpoints/STAGE/RUN/last.pt` (and `best.pt` for the decoder), and
+`checkpoints/decoder.pt` is always the best decoder so far: the default `--ckpt` of the other
+scripts. Configs: `stwm.toml` (default), `smoke.toml` (two-minute check, random encoder weights:
+it proves the plumbing and fills the dashboard, it learns nothing useful), `jepa_scratch.toml`
+(the fallback).
+
+### Stylising: `stylize.py`
+
+```bash
+uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg
+uv run scripts/stylize.py --video ... --style ... --alpha 0.8                  # stronger style
+uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1    # contact sheet of the knob
+uv run scripts/stylize.py --video ... --style ... --bands 0 2 8                # multi-band: one map per blur band
+uv run scripts/stylize.py --video ... --style ... --log-level DEBUG            # timings, sizes, per-band numbers
+```
+
+| Input and output | Default | What it does |
+|---|---|---|
+| `--video PATH` | required | the video to stylise (any format OpenCV reads) |
+| `--style PATH` | required | the style image |
+| `--ckpt PATH` | `checkpoints/decoder.pt` | decoder checkpoint from `train.py decoder` |
+| `--out DIR` | `outputs` | where the results go (below) |
+| `--size PX` | 480 | short side of the processed video |
+| `--style-size PX` | 256 | short side of the style image when it is encoded |
+| `--max-frames N` | 240 | stylise at most the first N frames |
+
+| Style strength | Default | What it does |
+|---|---|---|
+| `--alpha A` | 0.6 | position on the transport path: 0 = the input, 1 = the style's statistics |
+| `--lam L` | | the same knob as the trade-off weight λ of $L_v + \lambda L_s$: alpha = λ / (1 + λ) |
+| `--rho R` | | the same knob as the share of squared style distance to close: alpha = 1 − √(1 − ρ) |
+| `--sweep A ...` | | several alphas, one output each, all on one contact sheet |
+| `--colour B` | = alpha | strength of the Lab colour finish, 0 to 1 |
+
+`--alpha`, `--lam`, `--rho` and `--sweep` are alternatives: give at most one.
+
+| Transfer | Default | What it does |
+|---|---|---|
+| `--bands SIGMA ...` | no split | multi-band transfer: each SIGMA is a blur in pixels and makes one band, with its own transport map ([how it works](#3-multi-band-transfer---bands-experimental)). Start with 0 to stylise the finest detail too; without 0, detail finer than the first SIGMA is kept from the input. `--bands 0` is the same as no split. |
+| `--eps E` | 0.001 | added to the diagonal of every covariance before the map is fitted, so near-zero directions are not amplified |
+
+| Speed, memory, logging | Default | What it does |
+|---|---|---|
+| `--device DEV` | `cpu` | torch device: `cpu`, `cuda`, `mps` |
+| `--chunk N` | 2 | frames per encoder batch; more costs memory and is rarely faster on a CPU |
+| `--cache-mb MB` | 1024 | keep the latents (float16) and encode once when they need at most this many MB; 0 = always encode twice |
+| `--log-level L` | `INFO` | `DEBUG` adds the settings, per-step timings, file sizes and per-band numbers |
+
+**What it writes**, in `--out`, named after the video and the style (`VIDEO__STYLE`, plus
+`__b0-2-8` when `--bands` is given, so runs with different bands don't overwrite each other):
+
+| File | What it is |
+|---|---|
+| `VIDEO__STYLE__a0.60.avi` | the stylised clip at that alpha (MJPG: no codec flicker) |
+| `VIDEO__STYLE__a0.60__side_by_side.avi` | input and output side by side |
+| `VIDEO__STYLE__sheet.png` | contact sheet: the style on the left, then a row for the input and one per alpha |
+| `VIDEO__STYLE__scores.json` | per alpha: flicker relative to the input (gate 1.3), colour distance to the style closed, edges kept, the latent W2 (per band too) |
+
+The same three scores are logged after each alpha, with a warning when flicker is above the gate.
+
+### Evaluating: `evaluate.py`
+
+```bash
+uv run scripts/evaluate.py                       # 3 held-out videos x 3 held-out paintings of the training split
+uv run scripts/evaluate.py --videos data/videos/davis-bear.avi --styles data/paintings/a.jpg data/paintings/b.jpg
+uv run scripts/evaluate.py --bands 0 2 8         # the same gates with the multi-band transfer
+```
+
+Every (video, style) pair is stylised and scored against the [gates](#5-gates-how-you-know-it-works):
+flicker, edges kept and, with two or more styles, the reference swap. The results go to the
+dashboard as a run tagged `evaluate`: one step per pair, the gates, and an image grid per video.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--videos PATH ...`, `--styles PATH ...` | the held-out split | give both or neither |
+| `--frames N` | 48 | frames per video |
+| `--size PX` | 256 | short side of the evaluated frames |
+| `--ckpt PATH` | `checkpoints/decoder.pt` | decoder checkpoint |
+| `--config PATH`, `--set KEY=VALUE` | `configs/stwm.toml` | device, data split and dashboard folder come from the config |
+| `--alpha A` | `transfer.alpha` (0.6) | style strength |
+| `--bands SIGMA ...` | no split | multi-band transfer; run once with and once without to compare |
+| `--chunk N`, `--cache-mb MB` | 2, 1024 | as in `stylize.py` |
+
+### Tests
+
+```bash
+uv run pytest      # 43 tests, about 25 s on a CPU, synthetic data only
+```
 
 ## How it works
 
@@ -132,36 +300,54 @@ frames. Covariances are regularised with $\varepsilon I$.
 Monge-Kantorovich linear map), fitted once per clip and blended by the same knob unless
 `--colour` says otherwise. One global map per clip, so it cannot add flicker either.
 
-**Multi-band transfer (`--bands`, experimental).** One Gaussian per clip describes how features
-co-vary *at a position*; it says nothing about the *scale* at which they vary, so a style's broad
-patches and its fine strokes end up pooled in one covariance. `--bands σ₁ … σ_K` splits the latent
-by scale first. Blur the frames at each σ (in pixels) and encode each version,
-$L_k = \mathrm{norm}(E(G_{\sigma_k} * x))$. Band $k$ is $B_k = L_k - L_{k+1}$, the detail the
-encoder loses between those two blurs; the last band is $L_K$ itself, the coarse base. The style
-image is split with the same sigmas (so a band means the same size in latent cells on both
-sides). Each band gets its own map $T_k$, fitted on that band of the clip and of the style, all at
-the same α, and the moved bands are summed before the decoder:
+### 3. Multi-band transfer (`--bands`, experimental)
+
+**Why.** One Gaussian per clip describes how features co-vary *at a position*; it says nothing
+about the *scale* at which they vary, so a style's broad patches and its fine strokes end up pooled
+in one covariance. Matching statistics band by band is the classic pyramid idea of texture
+synthesis (Heeger and Bergen, 1995).
+
+**How.** `--bands σ₁ … σ_K` (blur sigmas in pixels, any order) splits the latent by scale before
+the transfer:
+
+1. Blur the frames at each σ and encode each version: $L_k = \mathrm{norm}(E(G_{\sigma_k} * x))$.
+2. Band $k$ is $B_k = L_k - L_{k+1}$, the detail the encoder loses between those two blurs; the
+   last band is $L_K$ itself, the coarse base.
+3. Split the style image with the same sigmas, so a band means the same size in latent cells on
+   both sides.
+4. Fit one map $T_k$ per band, from the clip's band to the style's band, move every band at the
+   same α, and sum them before the decoder:
 
 $$z' = r + \sum_k T_{k,\alpha}(B_k), \qquad r = \mathrm{norm}(E(x)) - L_1$$
 
-where $r$ is the detail finer than $\sigma_1$, kept from the input (it is zero when the list
-starts at 0, which stylises the finest detail too). What carries over: the bands add up to the
-plain latent (the sum telescopes, even through the nonlinear encoder), so α = 0 is still the
-input and `--bands 0` is exactly the single-map transfer; each $T_k$ is still one affine map for
-the whole clip, and blurring commutes with motion, so the coherence argument holds band by band.
-What is new: K covariances are matched instead of one, i.e. how strongly, and in which channel
-combinations, features vary at each scale. That is the classic pyramid idea of texture synthesis
-(Heeger and Bergen, 1995). Costs and limits: every sigma is one more encoder pass per frame (one
-more if the list does not start at 0), so `--bands 0 2 8` encodes each frame about 3 times, in both
-passes unless the latents fit in `--cache-mb` (each band is one more latent map to keep);
-correlations *between* bands are not matched (the known limit of per-band matching, which
-Portilla and Simoncelli addressed with cross-scale statistics); and the summed latent is a mix
-the decoder never saw in training, so it may drift off what it decodes well. `--eps` is absolute,
-and fine bands carry less variance, so it holds them back more (the cautious direction). Not
-tested on real data yet: `evaluate.py --bands 0 2 8` runs the same gates, to compare with a run
-without it.
+$r$ is the detail finer than $\sigma_1$, kept from the input; it is zero when the list starts at
+0, which stylises the finest detail too.
 
-### 3. The decoder: the one thing that is trained
+**What carries over.**
+
+* The bands add up to the plain latent (the sum telescopes, even through the nonlinear encoder),
+  so α = 0 is still the input, and `--bands 0` is exactly the single-map transfer.
+* Each $T_k$ is still one affine map for the whole clip, and blurring commutes with motion, so the
+  coherence argument holds band by band.
+
+**What is new.** K covariances are matched instead of one: how strongly, and in which channel
+combinations, features vary at each scale.
+
+**Costs and limits.**
+
+* Every σ is one more encoder pass per frame (one more if the list does not start at 0), so
+  `--bands 0 2 8` encodes each frame about 3 times, in both passes unless the latents fit in
+  `--cache-mb` (each band is one more latent map to keep).
+* Correlations *between* bands are not matched: the known limit of per-band matching, which
+  Portilla and Simoncelli addressed with cross-scale statistics.
+* The summed latent is a mix the decoder never saw in training, so it may drift off what it
+  decodes well.
+* `--eps` is absolute, and fine bands carry less variance, so it holds them back more (the
+  cautious direction).
+* Not tested on real data yet: `evaluate.py --bands 0 2 8` runs the same gates, to compare with a
+  run without it.
+
+### 4. The decoder: the one thing that is trained
 
 D maps standardised latents (1/8 resolution) back to RGB. It is trained by reconstruction,
 which needs no labels: encode a clip with the frozen E, decode, compare with the clip.
@@ -184,7 +370,7 @@ which needs no labels: encode a clip with the frozen E, decode, compare with the
   a pixel depend on the rest of the frame), reflect padding, bilinear upsampling (no
   transposed convolutions, no checkerboard).
 
-### 4. Gates: how you know it works
+### 5. Gates: how you know it works
 
 | Stage | Gate | Why |
 |---|---|---|
@@ -202,6 +388,8 @@ held-out painting by the decoder as it is at that moment.
 
 ## Cost
 
+### Training
+
 Measured on a 4-core cloud CPU (no GPU) with the default configuration: 1.4 to 2.0 s per
 training step of 32 frames at 128 px crops (the range is the load of the shared machine), so
 the default 20,000 steps take about 8 to 11 hours. About half of each step is the backward
@@ -209,7 +397,13 @@ pass, mostly through the decoder's convolutions and through the frozen encoder f
 perceptual term. The gates are re-checked at every validation pass, so you can tell early
 whether a run is on track; the dashboard shows the time left.
 
-At inference, about 0.36 s per frame at 480p on the same CPU (default model, one band). The first
+Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
+8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
+`--set decoder.batch_clips=4` brings it to about 2.6 GB (and each step to about half the time).
+
+### Inference
+
+About 0.36 s per frame at 480p on the same CPU (default model, one band). The first
 pass encodes the clip to fit the transport map. When its latents fit in `--cache-mb` (float16,
 about 2.3 MB per 480p frame and band; 1024 MB by default, so about 440 frames at 480p) they are
 kept, and the second pass only transports and decodes; a longer clip is encoded again instead, so
@@ -219,14 +413,14 @@ result beyond float rounding: the encoder's GRN layers are swapped for an equiva
 encoded 2 at a time (`--chunk`: on 4 cores, 8 at a time costs about 1.1 GB more at the same speed).
 Before these, the same clip took 0.72 s per frame.
 
-Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
-8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
-`--set decoder.batch_clips=4` brings it to about 2.6 GB (and each step to about half the time).
-At inference, about 1.5 GB peak RAM for a 24-frame 480p clip and 1.9 GB for 96 frames: it grows by
+Memory: about 1.5 GB peak RAM for a 24-frame 480p clip and 1.9 GB for 96 frames: it grows by
 about 5 MB per 480p frame (the frames themselves and the cached latents). The Lab colour finish
 fits and applies its map a few frames at a time (`mkl_colour_uint8` in `stwm/transfer.py`); when it
 worked on the whole clip at once in float64 it cost about 43 MB per 480p frame, and the same
 clips peaked at 3.2 and 6.0 GB.
+
+With `--bands`, encoding time grows with the number of sigmas, and the latent cache holds one
+map per band ([multi-band transfer](#3-multi-band-transfer---bands-experimental)).
 
 ## What is still open
 

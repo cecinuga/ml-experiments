@@ -21,13 +21,18 @@ from stwm.train import train_decoder, train_dynamics, train_jepa  # noqa: E402
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("stage", choices=["decoder", "dynamics", "jepa"])
-    p.add_argument("--config", default="configs/stwm.toml")
+    p.add_argument("stage", choices=["decoder", "dynamics", "jepa"],
+                   help="decoder: STWM's only training stage; dynamics: the optional next-latent predictor; "
+                        "jepa: the fallback encoder, trained from scratch")
+    p.add_argument("--config", default="configs/stwm.toml", metavar="PATH",
+                   help="TOML config; every key and its default is in stwm/config.py (default: %(default)s)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                    help="override a config value, e.g. --set decoder.lr=5e-4 (repeatable)")
-    p.add_argument("--resume", default=None, help="a last.pt checkpoint of the same stage")
-    p.add_argument("--decoder", default="checkpoints/decoder.pt",
-                   help="dynamics: reuse this decoder checkpoint's latent statistics, if it exists")
+    p.add_argument("--resume", default=None, metavar="PATH",
+                   help="continue from a last.pt checkpoint of the same stage, in the same dashboard run")
+    p.add_argument("--decoder", default="checkpoints/decoder.pt", metavar="PATH",
+                   help="dynamics only: reuse this decoder checkpoint's latent statistics, if it exists "
+                        "(default: %(default)s)")
     a = p.parse_args()
     cfg = load_config(a.config, a.overrides)
     if a.stage == "decoder":

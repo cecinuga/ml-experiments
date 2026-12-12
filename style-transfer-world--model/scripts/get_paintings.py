@@ -1,15 +1,10 @@
 """Download public-domain paintings from the Art Institute of Chicago's open API into data/paintings.
 
   uv run scripts/get_paintings.py                 # 600 paintings, 843 px wide
-  uv run scripts/get_paintings.py --count 1500
+  uv run scripts/get_paintings.py --count 1500    # paintings already there count: only the difference is fetched
 
-The design calls for a few hundred to two thousand paintings: the decoder must
-learn to draw painted textures, and validation needs held-out styles. The museum
-releases images of public-domain works under CC0 (check its Open Access terms); this
-script only takes works the API marks `is_public_domain`, keeps the "Painting" type,
-waits a second between requests as the API asks, and writes SOURCES.csv with the title,
-artist and id of every image. Any folder of images works just as well: drop your own
-into data/paintings.
+Only works the API marks public domain (CC0 images) and of type "Painting"; SOURCES.csv in the
+output folder lists the title, artist and id of every image. Any folder of images works too.
 """
 
 import argparse
@@ -45,10 +40,13 @@ def search(page: int, limit: int = 100) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--count", type=int, default=600)
-    p.add_argument("--out", default="data/paintings")
-    p.add_argument("--width", type=int, default=843, help="843 is the size the museum caches")
-    p.add_argument("--delay", type=float, default=1.0, help="seconds between requests (the API asks for >= 1)")
+    p.add_argument("--count", type=int, default=600, metavar="N",
+                   help="how many paintings the output folder should hold (default: %(default)s)")
+    p.add_argument("--out", default="data/paintings", metavar="DIR", help="where they go (default: %(default)s)")
+    p.add_argument("--width", type=int, default=843, metavar="PX",
+                   help="image width; 843 is the size the museum caches, so it is the fastest (default: %(default)s)")
+    p.add_argument("--delay", type=float, default=1.0, metavar="S",
+                   help="seconds between requests; the API asks for at least 1 (default: %(default)s)")
     a = p.parse_args()
 
     out = Path(a.out)
