@@ -52,7 +52,7 @@ uv run scripts/stylize.py --video ... --style ... --bands 0 2 8                #
 # check the gates on held-out videos and styles (shows up in the dashboard too)
 uv run scripts/evaluate.py
 
-uv run pytest                                # 31 tests, ~20 s, synthetic data only
+uv run pytest                                # 40 tests, ~25 s, synthetic data only
 ```
 
 A two-minute check of the whole path on procedural data, before downloading anything:
@@ -151,8 +151,9 @@ input and `--bands 0` is exactly the single-map transfer; each $T_k$ is still on
 the whole clip, and blurring commutes with motion, so the coherence argument holds band by band.
 What is new: K covariances are matched instead of one, i.e. how strongly, and in which channel
 combinations, features vary at each scale. That is the classic pyramid idea of texture synthesis
-(Heeger and Bergen, 1995). Costs and limits: every sigma is one more encoder pass per frame, in
-both passes (one more if the list does not start at 0), so `--bands 0 2 8` encodes about 3 times;
+(Heeger and Bergen, 1995). Costs and limits: every sigma is one more encoder pass per frame (one
+more if the list does not start at 0), so `--bands 0 2 8` encodes each frame about 3 times, in both
+passes unless the latents fit in `--cache-mb` (each band is one more latent map to keep);
 correlations *between* bands are not matched (the known limit of per-band matching, which
 Portilla and Simoncelli addressed with cross-scale statistics); and the summed latent is a mix
 the decoder never saw in training, so it may drift off what it decodes well. `--eps` is absolute,
@@ -206,13 +207,26 @@ training step of 32 frames at 128 px crops (the range is the load of the shared 
 the default 20,000 steps take about 8 to 11 hours. About half of each step is the backward
 pass, mostly through the decoder's convolutions and through the frozen encoder for the
 perceptual term. The gates are re-checked at every validation pass, so you can tell early
-whether a run is on track; the dashboard shows the time left. At inference, each frame goes
-through the encoder twice (once for the clip statistics, once for the transfer) and the
-decoder once.
+whether a run is on track; the dashboard shows the time left.
+
+At inference, about 0.36 s per frame at 480p on the same CPU (default model, one band). The first
+pass encodes the clip to fit the transport map. When its latents fit in `--cache-mb` (float16,
+about 2.3 MB per 480p frame and band; 1024 MB by default, so about 440 frames at 480p) they are
+kept, and the second pass only transports and decodes; a longer clip is encoded again instead, so
+it never sits in memory as latents. Three other details keep it fast, none of which changes the
+result beyond float rounding: the encoder's GRN layers are swapped for an equivalent that is about
+2x faster on a CPU (`FastGRN` in `stwm/nn.py`), the decoder runs channels-last, and frames are
+encoded 2 at a time (`--chunk`: on 4 cores, 8 at a time costs about 1.1 GB more at the same speed).
+Before these, the same clip took 0.72 s per frame.
 
 Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
 8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
 `--set decoder.batch_clips=4` brings it to about 2.6 GB (and each step to about half the time).
+At inference, about 1.5 GB peak RAM for a 24-frame 480p clip and 1.9 GB for 96 frames: it grows by
+about 5 MB per 480p frame (the frames themselves and the cached latents). The Lab colour finish
+fits and applies its map a few frames at a time (`mkl_colour_uint8` in `stwm/transfer.py`); when it
+worked on the whole clip at once in float64 it cost about 43 MB per 480p frame, and the same
+clips peaked at 3.2 and 6.0 GB.
 
 ## What is still open
 
@@ -230,17 +244,19 @@ Memory: about 4.5 GB peak RAM for training at the defaults (measured peak reside
 ```
 configs/      stwm.toml (default), smoke.toml (2-minute synthetic check), jepa_scratch.toml (fallback)
 scripts/      train.py, stylize.py, evaluate.py, get_davis.py, get_paintings.py
-tests/        transfer maths (incl. warp commutation), causality, SIGReg, data, end to end
+tests/        transfer maths (incl. warp commutation), causality, SIGReg, data, end to end, bands,
+              and the inference speed-ups (same results as the plain path)
 stwm/
   config.py     defaults as dataclasses, then the TOML file, then --set overrides
   data.py       caching videos and paintings, clip sampling, synthetic data, uint8 <-> float frames
-  nn.py         shared blocks: per-position LayerNorm, blurred downsampling, the ConvNeXt block
+  nn.py         shared blocks: per-position LayerNorm, blurred downsampling, the ConvNeXt block, FastGRN
   encoders.py   the frozen encoders, the from-scratch JEPA encoder, per-channel latent statistics
   decoder.py    D: its block is a ConvNeXt block that also reads the previous frame's features
   dynamics.py   P_dyn, the next-latent predictor
   sigreg.py     SIGReg and the effective rank, for the JEPA fallback
   transfer.py   Gaussian optimal transport in latent space and the Lab colour finish
-  pipeline.py   the STWM class: a checkpoint in, a stylised clip out, in two streaming passes
+  pipeline.py   the STWM class: a checkpoint in, a stylised clip out, in two passes (the second
+                reuses the first's latents when they fit in --cache-mb)
   metrics.py    every score in one place: PSNR, SSIM, sliced W2, flicker, edges, colour closed
   train.py      the three stages (decoder, dynamics, jepa) on shared helpers for setup, resume,
                 optimiser, update step and checkpoints

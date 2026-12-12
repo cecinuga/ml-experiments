@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stwm.config import load_config  # noqa: E402
 from stwm.data import read_image, read_video  # noqa: E402
 from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
-from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
+from stwm.pipeline import CACHE_MB, CHUNK, STWM, crop_to_multiple  # noqa: E402
 from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
 from stwm.transfer import band_sigmas  # noqa: E402
 
@@ -41,6 +41,10 @@ def main() -> None:
     p.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
                    help="multi-band transfer, as in stylize.py: blur sigmas in pixels, one band each")
     p.add_argument("--frames", type=int, default=48)
+    p.add_argument("--chunk", type=int, default=CHUNK,
+                   help="frames per encoder batch (more = more memory, rarely faster on a CPU)")
+    p.add_argument("--cache-mb", type=float, default=CACHE_MB, help="keep the latents (float16) and encode once when "
+                   "they need at most this many MB; 0 = always encode twice")
     p.add_argument("--size", type=int, default=256, help="short side of the evaluated frames")
     a = p.parse_args()
     try:
@@ -85,7 +89,7 @@ def main() -> None:
             every = max(1, len(src) // 4)
             rows = [list(src[::every][:4])]
             for si, (sname, style) in enumerate(styles):
-                res = model.stylize(src, style, alpha=alpha, bands=a.bands)
+                res = model.stylize(src, style, alpha=alpha, bands=a.bands, chunk=a.chunk, cache_mb=a.cache_mb)
                 outs[vi, si] = res.frames
                 f, e, closed = transfer_scores(res.frames, src, style)
                 flick.append(f)

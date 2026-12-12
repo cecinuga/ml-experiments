@@ -72,7 +72,9 @@ class CausalDecoder(nn.Module):
 
     def step(self, z: torch.Tensor, state: list[torch.Tensor] | None = None) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Decode one frame. state: the previous frame's per-block features (None for the first frame)."""
-        x = self.inp(z)
+        # Channels-last (NHWC) all the way: the CPU convolutions are about 1.5x faster on it than on NCHW, and
+        # LayerNorm2d already works in it. A no-op when z is channels-last already (the encoder's output is).
+        x = self.inp(z.contiguous(memory_format=torch.channels_last))
         new_state: list[torch.Tensor] = []
         for i, stage in enumerate(self.stages):
             for block in stage:
