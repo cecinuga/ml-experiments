@@ -30,7 +30,7 @@ import torch
 from .data import to_tensor, to_uint8
 from .decoder import CausalDecoder
 from .encoders import Encoder, LatentStats, build_encoder
-from .transfer import GaussianOT, band_sigmas, gaussian_blur, mkl_colour, ot_from_stats
+from .transfer import GaussianOT, band_sigmas, gaussian_blur, mkl_colour_uint8, ot_from_stats
 
 CHUNK = 2           # frames per encoder batch (see the module docstring)
 CACHE_MB = 1024     # largest float16 latent cache that skips the second encoding pass
@@ -192,8 +192,7 @@ class STWM:
         decoded = np.stack(out)
         final = decoded
         if colour > 0:
-            final = mkl_colour(decoded.astype(np.float32) / 255, style.astype(np.float32) / 255, beta=colour)
-            final = (final * 255 + 0.5).astype(np.uint8)  # mkl_colour already clipped to [0, 1]
+            final = mkl_colour_uint8(decoded, style, beta=colour)  # chunk by chunk: memory flat in clip length
         return StylizeResult(frames=final, decoded=decoded, alpha=alpha, colour=colour,
                              w2_latent=math.hypot(*(ot.w2 for ot in maps)),
                              info={"content_points": accs[0].n, "bands": list(sigmas),

@@ -222,9 +222,11 @@ Before these, the same clip took 0.72 s per frame.
 Memory: about 4.5 GB peak RAM for training at the defaults (measured peak resident memory,
 8 clips of 4 frames per step). Most of it is activations kept for the backward pass, so
 `--set decoder.batch_clips=4` brings it to about 2.6 GB (and each step to about half the time).
-At inference, peak RAM grows with the clip's length because the Lab colour finish works on the
-whole clip at once in float64 (about 43 MB per 480p frame): about 2.3 GB for 24 frames at 480p,
-3.5 GB for 48.
+At inference, about 1.5 GB peak RAM for a 24-frame 480p clip and 1.9 GB for 96 frames: it grows by
+about 5 MB per 480p frame (the frames themselves and the cached latents). The Lab colour finish
+fits and applies its map a few frames at a time (`mkl_colour_uint8` in `stwm/transfer.py`); when it
+worked on the whole clip at once in float64 it cost about 43 MB per 480p frame, and the same
+clips peaked at 3.2 and 6.0 GB.
 
 ## What is still open
 
@@ -234,8 +236,6 @@ whole clip at once in float64 (about 43 MB per 480p frame): about 2.3 GB for 24 
   are out of reach by construction; the learned transfer variants (energy minimisation at
   inference, then a small learned predictor) address that. `--bands` adds statistics per
   scale, which may help part of the way; untested.
-* The colour finish holds the whole clip in float64, so it sets the peak RAM of long clips at
-  inference. Fitting its 3x3 map with streaming statistics and applying it chunk by chunk would cap it.
 * The ConvNeXt downsampling layers are stride-2 patchify convolutions without a blur filter,
   so sub-pixel motion can alias a little. The flicker gate will tell whether it matters.
 

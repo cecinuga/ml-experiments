@@ -107,3 +107,36 @@ def test_latent_cache_size():
     assert latent_cache_mb(1, 480, 848, 192, 8, (0.0,)) == pytest.approx(60 * 106 * 192 * 2 / 2**20)
     assert latent_cache_mb(10, 480, 848, 192, 8, (0.0, 2.0)) == pytest.approx(20 * 60 * 106 * 192 * 2 / 2**20)
     assert latent_cache_mb(10, 480, 848, 192, 8, (1.0, 4.0)) == pytest.approx(30 * 60 * 106 * 192 * 2 / 2**20)
+
+
+def mkl_whole_clip(frames, style, beta, eps=1e-4):
+    """The colour finish as it was before it worked in chunks: whole clip in float64, np.cov."""
+    from stwm.transfer import lab_to_rgb, rgb_to_lab
+
+    src = rgb_to_lab(frames).reshape(-1, 3).astype(np.float64)
+    ref = rgb_to_lab(style).reshape(-1, 3).astype(np.float64)
+    mu_x, mu_y = src.mean(0), ref.mean(0)
+    Sx, Sy = np.cov(src, rowvar=False) + eps * np.eye(3), np.cov(ref, rowvar=False) + eps * np.eye(3)
+
+    def sqrtm(S, inv=False):
+        w, V = np.linalg.eigh(S)
+        return (V * (np.clip(w, 1e-10, None) ** (-0.5 if inv else 0.5))) @ V.T
+
+    rx, rxi = sqrtm(Sx), sqrtm(Sx, inv=True)
+    A = rxi @ sqrtm(rx @ Sy @ rx) @ rxi
+    out = src + beta * (mu_y + (src - mu_x) @ A.T - src)
+    return lab_to_rgb(out.reshape(frames.shape).astype(np.float32))
+
+
+@pytest.mark.parametrize("chunk", [1, 3, 100])
+def test_colour_finish_in_chunks_matches_the_whole_clip_version(chunk):
+    from stwm.transfer import mkl_colour, mkl_colour_uint8
+
+    frames, style = clip(4, t=7, h=20, w=28), clip(5, t=1, h=24, w=30)[0]
+    f, s = frames.astype(np.float32) / 255, style.astype(np.float32) / 255
+    for beta in (0.3, 1.0):
+        ref = mkl_whole_clip(f, s, beta)
+        assert np.allclose(mkl_colour(f, s, beta, chunk=chunk), ref, atol=1e-6)
+        u8 = mkl_colour_uint8(frames, style, beta, chunk=chunk).astype(int)
+        assert np.abs(u8 - (ref * 255 + 0.5).astype(np.uint8)).max() <= 1  # 0 here; 1 allows rounding elsewhere
+    assert np.array_equal(mkl_colour_uint8(frames, style, 0.0), frames)
