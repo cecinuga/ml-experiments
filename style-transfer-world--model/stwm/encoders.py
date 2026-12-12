@@ -34,7 +34,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 
-from .nn import BlurPool, ConvNeXtBlock, Downsample, LayerNorm2d, count_params
+from .nn import BlurPool, ConvNeXtBlock, Downsample, LayerNorm2d, count_params, swap_grn
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -87,6 +87,7 @@ class ConvNeXtV2Encoder(Encoder):
         overlay = dict(file=str(weights)) if weights else None
         self.body = timm.create_model(variant, pretrained=pretrained, features_only=True, out_indices=(stage,),
                                       pretrained_cfg_overlay=overlay)
+        swap_grn(self.body)  # same maths, about 2x faster encoder on a CPU (stwm/nn.py, FastGRN)
         ch = self.body.feature_info.channels()[-1]
         stride = self.body.feature_info.reduction()[-1]
         self.info = EncoderInfo(

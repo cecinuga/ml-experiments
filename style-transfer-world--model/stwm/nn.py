@@ -91,5 +91,47 @@ class Downsample(nn.Module):
         return self.pool(self.conv(self.norm(x)))
 
 
+class FastGRN(nn.Module):
+    """Drop-in for timm's GlobalResponseNorm (the GRN layer of ConvNeXt-V2), same maths, faster on a CPU.
+
+    GRN scales each channel by its L2 norm over the frame divided by the mean of those norms.
+    timm takes the norm with x.norm(dim=(H, W)) on a channels-last tensor; eager PyTorch runs
+    that strided reduction slowly (about half of the frozen encoder's time at 480p). Squaring,
+    summing and taking the square root gives the same value about 3.5x faster. The sum is done
+    in float32 whatever the input type: in float16 a sum of tens of thousands of squares
+    overflows (above 65504) as soon as the values average about 1.6, which norm() avoids by
+    accumulating in float32 itself. Shares the original's weight and bias parameters.
+    """
+
+    def __init__(self, grn: nn.Module):
+        super().__init__()
+        self.weight, self.bias, self.eps = grn.weight, grn.bias, grn.eps
+        self.spatial_dim, self.channel_dim, self.wb_shape = grn.spatial_dim, grn.channel_dim, grn.wb_shape
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        xf = x.float()
+        g = (xf * xf).sum(dim=self.spatial_dim, keepdim=True).sqrt()
+        n = (g / (g.mean(dim=self.channel_dim, keepdim=True) + self.eps)).to(x.dtype)
+        return x + torch.addcmul(self.bias.view(self.wb_shape), self.weight.view(self.wb_shape), x * n)
+
+
+def swap_grn(module: nn.Module) -> int:
+    """Replace every timm GlobalResponseNorm inside `module` with a FastGRN (same weights). Returns how many.
+
+    Only modules that have the attributes FastGRN reads are swapped, so a future timm that
+    changes the class leaves its own (slower, still correct) layer in place.
+    """
+    try:
+        from timm.layers.grn import GlobalResponseNorm
+    except ImportError:
+        return 0
+    needed = ("weight", "bias", "eps", "spatial_dim", "channel_dim", "wb_shape")
+    swaps = [(parent, name, child) for parent in module.modules() for name, child in parent.named_children()
+             if isinstance(child, GlobalResponseNorm) and all(hasattr(child, a) for a in needed)]
+    for parent, name, child in swaps:
+        setattr(parent, name, FastGRN(child))
+    return len(swaps)
+
+
 def count_params(module: nn.Module, trainable_only: bool = False) -> int:
     return sum(p.numel() for p in module.parameters() if p.requires_grad or not trainable_only)

@@ -1,0 +1,109 @@
+"""The inference speed-ups change no result beyond float rounding: fast GRN, channels-last decoding,
+encoder batch size, and the latent cache that skips the second encoding pass."""
+
+import numpy as np
+import pytest
+import timm
+import torch
+from timm.layers.grn import GlobalResponseNorm
+
+from stwm.decoder import CausalDecoder
+from stwm.encoders import LatentStats, build_encoder
+from stwm.nn import FastGRN, swap_grn
+from stwm.pipeline import STWM, latent_cache_mb
+
+
+def grn_pair(c=16, seed=0):
+    torch.manual_seed(seed)
+    ref = GlobalResponseNorm(c, channels_last=True)
+    with torch.no_grad():
+        ref.weight.normal_(0, 0.5), ref.bias.normal_(0, 0.5)
+    return ref, FastGRN(ref)
+
+
+def test_fast_grn_matches_timm_values_and_gradients():
+    ref, fast = grn_pair()
+    x = torch.randn(2, 9, 11, 16, requires_grad=True)
+    a, b = ref(x), fast(x)
+    assert torch.allclose(a, b, rtol=1e-5, atol=1e-6)
+    ga, = torch.autograd.grad(a.square().sum(), x)
+    gb, = torch.autograd.grad(b.square().sum(), x)
+    assert torch.allclose(ga, gb, rtol=1e-4, atol=1e-5)
+    assert fast.weight is ref.weight and fast.bias is ref.bias  # shares the parameters, no copy
+
+
+def test_fast_grn_does_not_overflow_in_float16():
+    """64 x 64 positions of std 6: a float16 sum of squares would reach ~147,000, past the float16 limit (65,504)."""
+    ref, fast = grn_pair()
+    x = (torch.randn(1, 64, 64, 16, generator=torch.Generator().manual_seed(1)) * 6)
+    out = fast(x.half())
+    assert torch.isfinite(out).all()
+    assert torch.allclose(out.float(), ref(x.half().float()), rtol=1e-2, atol=1e-2)
+
+
+def test_encoder_swaps_every_grn_and_keeps_its_output():
+    torch.manual_seed(0)
+    enc = build_encoder("convnextv2", variant="convnextv2_atto.fcmae", pretrained=False)
+    assert not any(isinstance(m, GlobalResponseNorm) for m in enc.modules())
+    assert any(isinstance(m, FastGRN) for m in enc.modules())
+    plain = timm.create_model("convnextv2_atto.fcmae", pretrained=False, features_only=True, out_indices=(1,))
+    plain.load_state_dict(enc.body.state_dict())  # same keys: the swap keeps parameter names
+    assert swap_grn(torch.nn.Identity()) == 0
+    x = torch.rand(2, 3, 64, 96, generator=torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        a, b = plain(enc.normalize(x))[-1], enc(x)
+    assert torch.allclose(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_decoder_gives_the_same_frames_from_either_layout():
+    torch.manual_seed(0)
+    dec = CausalDecoder(32, widths=(32, 16, 16, 8), blocks=(1, 1, 1, 0)).eval()
+    with torch.no_grad():
+        for m in dec.modules():  # non-trivial branches, so every layer matters
+            if getattr(m, "gamma", None) is not None:
+                m.gamma.fill_(0.3)
+        dec.head[1].weight.normal_(0, 0.1)
+        z = torch.randn(3, 32, 6, 8)
+        a = dec.step(z)[0]
+        b = dec.step(z.contiguous(memory_format=torch.channels_last))[0]
+    assert a.is_contiguous() and torch.allclose(a, b, atol=1e-5)
+
+
+@pytest.fixture(scope="module")
+def model():
+    torch.manual_seed(0)
+    enc = build_encoder("convnextv2", variant="convnextv2_atto.fcmae", pretrained=False)
+    c = enc.info.channels
+    dec = CausalDecoder(c, widths=(32, 16, 16, 8), blocks=(1, 1, 1, 0))
+    with torch.no_grad():
+        dec.head[1].weight.normal_(0, 0.1)  # the zero-initialised head would make every output flat grey
+    return STWM(enc, LatentStats(c), dec)
+
+
+def clip(seed, t=5, h=48, w=64):
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, 256, (t, h, w, 3), dtype=np.uint8)
+
+
+@pytest.mark.parametrize("bands", [None, [0, 2], [1, 4]])
+def test_latent_cache_gives_the_same_output_as_encoding_twice(model, bands):
+    frames, style = clip(0), clip(1, t=1)[0]
+    once = model.stylize(frames, style, alpha=0.7, bands=bands, cache_mb=1e9)
+    twice = model.stylize(frames, style, alpha=0.7, bands=bands, cache_mb=0)
+    assert once.info["latents_cached"] and not twice.info["latents_cached"]
+    diff = np.abs(once.decoded.astype(int) - twice.decoded.astype(int))
+    assert diff.max() <= 2 and diff.mean() < 0.1  # float16 storage of the latents: rounding only
+
+
+def test_encoder_batch_size_does_not_change_the_output(model):
+    frames, style = clip(2), clip(3, t=1)[0]
+    a = model.stylize(frames, style, alpha=0.5, chunk=1, cache_mb=0).decoded.astype(int)
+    b = model.stylize(frames, style, alpha=0.5, chunk=4, cache_mb=0).decoded.astype(int)
+    assert np.abs(a - b).max() <= 1
+
+
+def test_latent_cache_size():
+    # 480p, 192 channels at 1/8: 60 x 106 positions, float16 -> about 2.33 MB per frame and map
+    assert latent_cache_mb(1, 480, 848, 192, 8, (0.0,)) == pytest.approx(60 * 106 * 192 * 2 / 2**20)
+    assert latent_cache_mb(10, 480, 848, 192, 8, (0.0, 2.0)) == pytest.approx(20 * 60 * 106 * 192 * 2 / 2**20)
+    assert latent_cache_mb(10, 480, 848, 192, 8, (1.0, 4.0)) == pytest.approx(30 * 60 * 106 * 192 * 2 / 2**20)

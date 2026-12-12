@@ -39,7 +39,7 @@ from stwm.data import read_image, read_video, write_image, write_video  # noqa: 
 from stwm.hub import hf_token  # noqa: E402
 from stwm.metrics import transfer_scores  # noqa: E402
 from stwm.nn import count_params  # noqa: E402
-from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
+from stwm.pipeline import CACHE_MB, CHUNK, STWM, crop_to_multiple  # noqa: E402
 from stwm.train import grid_image  # noqa: E402
 from stwm.transfer import band_sigmas, lam_to_alpha, rho_to_alpha  # noqa: E402
 
@@ -73,6 +73,10 @@ def main() -> None:
                    help="multi-band transfer: blur sigmas in pixels, one band (and one transport map) each, "
                         "e.g. 0 2 8; start with 0 to stylise the finest detail too (default: one band, no split)")
     p.add_argument("--eps", type=float, default=1e-3)
+    p.add_argument("--chunk", type=int, default=CHUNK,
+                   help="frames per encoder batch (more = more memory, rarely faster on a CPU)")
+    p.add_argument("--cache-mb", type=float, default=CACHE_MB, help="keep the latents (float16) and encode once when "
+                   "they need at most this many MB; 0 = always encode twice")
     p.add_argument("--size", type=int, default=480, help="short side of the processed video")
     p.add_argument("--style-size", type=int, default=256, help="short side of the style image when encoded")
     p.add_argument("--max-frames", type=int, default=240)
@@ -127,11 +131,15 @@ def main() -> None:
     for i, alpha in enumerate(alphas, 1):
         log.info("[%d/%d] stylising at alpha %.2f", i, len(alphas), alpha)
         t = time.perf_counter()
-        res = model.stylize(src, style, alpha=alpha, colour=a.colour, eps=a.eps, bands=a.bands)
+        res = model.stylize(src, style, alpha=alpha, colour=a.colour, eps=a.eps, bands=a.bands, chunk=a.chunk,
+                            cache_mb=a.cache_mb)
         dt = time.perf_counter() - t
         log.info("[%d/%d] stylised %d frames in %.1f s (%.2f frames/s); colour finish %.2f, latent W2 at alpha 1: %.3f",
                  i, len(alphas), len(res.frames), dt, len(res.frames) / dt, res.colour, res.w2_latent)
         log.debug("[%d/%d] content points in the latent Gaussian: %s", i, len(alphas), res.info.get("content_points"))
+        log.debug("[%d/%d] latents %s (%.0f MB in float16, --cache-mb %g)", i, len(alphas),
+                  "kept from the first pass: encoded once" if res.info["latents_cached"] else "encoded twice",
+                  res.info["latent_cache_mb"], a.cache_mb)
         if a.bands is not None:
             for sig, w2, vc, vs in zip(sigmas, res.info["band_w2"], res.info["band_variance_content"],
                                        res.info["band_variance_style"]):
