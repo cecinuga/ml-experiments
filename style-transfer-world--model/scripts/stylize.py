@@ -5,12 +5,20 @@
   uv run scripts/stylize.py --video ... --style ... --lam 3              # alpha = lam / (1 + lam) = 0.75
   uv run scripts/stylize.py --video ... --style ... --rho 0.9            # close 90% of the style distance
   uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1
+  uv run scripts/stylize.py --video ... --style ... --bands 0 2 8        # multi-band: one map per blur band
   uv run scripts/stylize.py --video ... --style ... --log-level DEBUG    # more detail (timings, sizes, settings)
 
 Writes, in --out: the stylised clip (MJPG .avi, no codec flicker), a side-by-side
 (input | output) clip, a contact sheet PNG, and logs the scores: flicker relative to
 the input (gate 1.3), how much of the colour distance to the style was closed, and how
 well edges were kept.
+
+--bands splits the latent into frequency bands before the transfer: each number is a
+blur sigma in pixels, and each gives one band, the detail between that blur and the next
+(the last one: everything coarser). Each band gets its own transport map and the moved
+bands are summed before the decoder. Start the list with 0 to stylise the finest detail
+too; otherwise the detail finer than the first sigma is kept from the input. Without
+--bands (or with --bands 0) the whole latent is one band: the plain single-map transfer.
 
 The encoder's weights come from the local Hugging Face cache, or are downloaded once
 with HF_TOKEN from .env (stwm/hub.py).
@@ -33,7 +41,7 @@ from stwm.metrics import transfer_scores  # noqa: E402
 from stwm.nn import count_params  # noqa: E402
 from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
 from stwm.train import grid_image  # noqa: E402
-from stwm.transfer import lam_to_alpha, rho_to_alpha  # noqa: E402
+from stwm.transfer import band_sigmas, lam_to_alpha, rho_to_alpha  # noqa: E402
 
 log = logging.getLogger("stylize")
 
@@ -61,6 +69,9 @@ def main() -> None:
     k.add_argument("--rho", type=float, help="share of the (squared) style distance to close; alpha = 1 - sqrt(1 - rho)")
     k.add_argument("--sweep", type=float, nargs="+", help="several alphas, one output each")
     p.add_argument("--colour", type=float, default=None, help="Lab colour-finish blend (default: same as alpha)")
+    p.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
+                   help="multi-band transfer: blur sigmas in pixels, one band (and one transport map) each, "
+                        "e.g. 0 2 8; start with 0 to stylise the finest detail too (default: one band, no split)")
     p.add_argument("--eps", type=float, default=1e-3)
     p.add_argument("--size", type=int, default=480, help="short side of the processed video")
     p.add_argument("--style-size", type=int, default=256, help="short side of the style image when encoded")
@@ -70,13 +81,18 @@ def main() -> None:
     p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                    help="DEBUG adds settings, per-step timings and file sizes")
     a = p.parse_args()
+    try:
+        sigmas = band_sigmas(a.bands)
+    except ValueError as e:
+        p.error(str(e))
     setup_logging(a.log_level)
     t_start = time.perf_counter()
 
     alphas = a.sweep or [lam_to_alpha(a.lam) if a.lam is not None else rho_to_alpha(a.rho) if a.rho is not None else a.alpha]
     knob = "sweep" if a.sweep else "lam" if a.lam is not None else "rho" if a.rho is not None else "alpha"
-    log.info("video %s | style %s | alpha %s (from --%s) | colour %s | device %s", a.video, a.style,
-             ", ".join(f"{x:.2f}" for x in alphas), knob, "= alpha" if a.colour is None else f"{a.colour:.2f}", a.device)
+    log.info("video %s | style %s | alpha %s (from --%s) | colour %s | bands %s | device %s", a.video, a.style,
+             ", ".join(f"{x:.2f}" for x in alphas), knob, "= alpha" if a.colour is None else f"{a.colour:.2f}",
+             "one (no split)" if a.bands is None else "blur sigmas " + " ".join(f"{x:g}" for x in sigmas), a.device)
     log.debug("settings: %s", vars(a))
     log.debug("HF_TOKEN %s", "set" if hf_token() else "not set (only needed if the encoder weights must be downloaded)")
 
@@ -103,17 +119,24 @@ def main() -> None:
 
     out_dir = Path(a.out)
     stem = f"{Path(a.video).stem}__{Path(a.style).stem}"
+    if a.bands is not None:  # a different setting gets its own files, e.g. ...__b0-2-8__a0.60.avi
+        stem += "__b" + "-".join(f"{x:g}" for x in sigmas)
     report = {}
     every = max(1, len(src) // 4)
     sheet_rows = [list(src[::every][:4])]
     for i, alpha in enumerate(alphas, 1):
         log.info("[%d/%d] stylising at alpha %.2f", i, len(alphas), alpha)
         t = time.perf_counter()
-        res = model.stylize(src, style, alpha=alpha, colour=a.colour, eps=a.eps)
+        res = model.stylize(src, style, alpha=alpha, colour=a.colour, eps=a.eps, bands=a.bands)
         dt = time.perf_counter() - t
         log.info("[%d/%d] stylised %d frames in %.1f s (%.2f frames/s); colour finish %.2f, latent W2 at alpha 1: %.3f",
                  i, len(alphas), len(res.frames), dt, len(res.frames) / dt, res.colour, res.w2_latent)
         log.debug("[%d/%d] content points in the latent Gaussian: %s", i, len(alphas), res.info.get("content_points"))
+        if a.bands is not None:
+            for sig, w2, vc, vs in zip(sigmas, res.info["band_w2"], res.info["band_variance_content"],
+                                       res.info["band_variance_style"]):
+                log.debug("[%d/%d] band from blur %g px: latent W2 %.3f, mean variance clip %.4f, style %.4f",
+                          i, len(alphas), sig, w2, vc, vs)
 
         tag = f"{stem}__a{alpha:.2f}"
         t = time.perf_counter()
@@ -127,7 +150,8 @@ def main() -> None:
         flicker, edges, closed = transfer_scores(res.frames, src, style)
         log.debug("[%d/%d] scores computed in %.1f s", i, len(alphas), time.perf_counter() - t)
         report[f"{alpha:.2f}"] = sc = dict(flicker_rel_warp=flicker, colour_distance_closed=closed, edge_corr=edges,
-                                           alpha=alpha, colour=res.colour, latent_w2_full=res.w2_latent)
+                                           alpha=alpha, colour=res.colour, latent_w2_full=res.w2_latent,
+                                           bands=res.info["bands"], band_w2=res.info["band_w2"])
         sheet_rows.append([f.copy() for f in res.frames[::every][:4]])  # copies: the clip itself can be freed
         log.info("alpha %.2f: flicker %.3f (gate <= 1.3), colour distance closed %.2f, edges kept %.2f  ->  %s",
                  alpha, flicker, closed, edges, clip)

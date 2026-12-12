@@ -47,11 +47,12 @@ uv run scripts/train.py decoder              # stop any time; resume with --resu
 # stylise, one knob
 uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg --alpha 0.6
 uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1    # contact sheet of the knob
+uv run scripts/stylize.py --video ... --style ... --bands 0 2 8                # multi-band: one map per blur band
 
 # check the gates on held-out videos and styles (shows up in the dashboard too)
 uv run scripts/evaluate.py
 
-uv run pytest                                # 22 tests, ~15 s, synthetic data only
+uv run pytest                                # 31 tests, ~20 s, synthetic data only
 ```
 
 A two-minute check of the whole path on procedural data, before downloading anything:
@@ -131,6 +132,34 @@ frames. Covariances are regularised with $\varepsilon I$.
 Monge-Kantorovich linear map), fitted once per clip and blended by the same knob unless
 `--colour` says otherwise. One global map per clip, so it cannot add flicker either.
 
+**Multi-band transfer (`--bands`, experimental).** One Gaussian per clip describes how features
+co-vary *at a position*; it says nothing about the *scale* at which they vary, so a style's broad
+patches and its fine strokes end up pooled in one covariance. `--bands σ₁ … σ_K` splits the latent
+by scale first. Blur the frames at each σ (in pixels) and encode each version,
+$L_k = \mathrm{norm}(E(G_{\sigma_k} * x))$. Band $k$ is $B_k = L_k - L_{k+1}$, the detail the
+encoder loses between those two blurs; the last band is $L_K$ itself, the coarse base. The style
+image is split with the same sigmas (so a band means the same size in latent cells on both
+sides). Each band gets its own map $T_k$, fitted on that band of the clip and of the style, all at
+the same α, and the moved bands are summed before the decoder:
+
+$$z' = r + \sum_k T_{k,\alpha}(B_k), \qquad r = \mathrm{norm}(E(x)) - L_1$$
+
+where $r$ is the detail finer than $\sigma_1$, kept from the input (it is zero when the list
+starts at 0, which stylises the finest detail too). What carries over: the bands add up to the
+plain latent (the sum telescopes, even through the nonlinear encoder), so α = 0 is still the
+input and `--bands 0` is exactly the single-map transfer; each $T_k$ is still one affine map for
+the whole clip, and blurring commutes with motion, so the coherence argument holds band by band.
+What is new: K covariances are matched instead of one, i.e. how strongly, and in which channel
+combinations, features vary at each scale. That is the classic pyramid idea of texture synthesis
+(Heeger and Bergen, 1995). Costs and limits: every sigma is one more encoder pass per frame, in
+both passes (one more if the list does not start at 0), so `--bands 0 2 8` encodes about 3 times;
+correlations *between* bands are not matched (the known limit of per-band matching, which
+Portilla and Simoncelli addressed with cross-scale statistics); and the summed latent is a mix
+the decoder never saw in training, so it may drift off what it decodes well. `--eps` is absolute,
+and fine bands carry less variance, so it holds them back more (the cautious direction). Not
+tested on real data yet: `evaluate.py --bands 0 2 8` runs the same gates, to compare with a run
+without it.
+
 ### 3. The decoder: the one thing that is trained
 
 D maps standardised latents (1/8 resolution) back to RGB. It is trained by reconstruction,
@@ -191,7 +220,8 @@ Memory: about 4.5 GB peak RAM for training at the defaults (measured peak reside
   on synthetic data only (tests and smoke runs). The first real decoder run is the next step.
 * Style here is second-order statistics of 8-px cells. Brush strokes larger than a latent cell
   are out of reach by construction; the learned transfer variants (energy minimisation at
-  inference, then a small learned predictor) address that.
+  inference, then a small learned predictor) address that. `--bands` adds statistics per
+  scale, which may help part of the way; untested.
 * The ConvNeXt downsampling layers are stride-2 patchify convolutions without a blur filter,
   so sub-pixel motion can alias a little. The flicker gate will tell whether it matters.
 
@@ -227,5 +257,6 @@ Generated folders (git-ignored): `data/`, `cache/` (frames as arrays), `checkpoi
 * Bardes, Ponce and LeCun, *VICReg* (2022): the alternative encoder.
 * Mroueh, *Wasserstein Style Transfer* (2020), and Li et al., *Learning Linear Transformations for Fast Image and Video Style Transfer* (2019): Gaussian transport as style transfer, and why linear maps suit video.
 * Pitié and Kokaram (2007): the MKL colour transfer.
+* Heeger and Bergen, *Pyramid-Based Texture Analysis/Synthesis* (1995), and Portilla and Simoncelli, *A Parametric Texture Model Based on Joint Statistics of Complex Wavelet Coefficients* (2000): matching statistics band by band, and what that misses.
 * Zhang, *Making Convolutional Networks Shift-Invariant Again* (2019): blurred downsampling.
 * Pont-Tuset et al., *The 2017 DAVIS Challenge* (videos); the Art Institute of Chicago open-access API (paintings).

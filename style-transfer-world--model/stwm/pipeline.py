@@ -6,10 +6,15 @@
 Two passes over the video: the first only accumulates the content latents' mean and
 covariance (so a long 480p clip never has to sit in memory as latents), the second
 encodes again, transports and decodes frame by frame.
+
+With ``bands`` (multi-band transfer) the latent is first split into frequency bands by
+encoding blurred copies of the frames; each band gets its own map, and the moved bands
+are summed before the decoder (stwm/transfer.py explains why that keeps coherence).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,7 +24,7 @@ import torch
 from .data import to_tensor, to_uint8
 from .decoder import CausalDecoder
 from .encoders import Encoder, LatentStats, build_encoder
-from .transfer import mkl_colour, ot_from_stats
+from .transfer import GaussianOT, band_sigmas, gaussian_blur, mkl_colour, ot_from_stats
 
 
 class StreamingGaussian:
@@ -58,7 +63,7 @@ class StylizeResult:
     decoded: np.ndarray                 # before the colour finish
     alpha: float
     colour: float
-    w2_latent: float                    # distance the map covers at alpha = 1
+    w2_latent: float                    # distance the map covers at alpha = 1 (all bands together)
     info: dict = field(default_factory=dict)
 
 
@@ -87,28 +92,61 @@ class STWM:
         return torch.cat(out)
 
     @torch.no_grad()
-    def gaussian(self, frames: np.ndarray, chunk: int = 8) -> StreamingGaussian:
-        """Mean and covariance of the latents of RGB uint8 frames (T, H, W, 3), encoded `chunk` at a time."""
-        acc = StreamingGaussian(self.E.info.channels)
-        for i in range(0, len(frames), chunk):
-            acc.add(self.encode(to_tensor(frames[i:i + chunk])).cpu())
-        return acc
+    def split(self, x: torch.Tensor, sigmas: tuple[float, ...] = (0.0,),
+              chunk: int = 8) -> tuple[list[torch.Tensor], torch.Tensor | None]:
+        """Frames (T, 3, H, W) in [0, 1] -> standardised latent bands, one per blur sigma (ascending), on the CPU.
 
-    def style_stats(self, style: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        """Mean and covariance of a style image's latents, (h, w, 3) uint8, every position a sample."""
-        return self.gaussian(crop_to_multiple(style[None], self.stride)).result()
+        Level k is the latent of the frames blurred at sigmas[k]. Band k is level k minus level
+        k + 1, the detail the encoder loses between those two blurs; the last band is the last
+        level, the coarse base. The second value is the detail finer than sigmas[0] (the sharp
+        latent minus level 0), or None when sigmas[0] is 0. Bands plus that detail add up to the
+        sharp latent. With sigmas = (0,) there is one band: the plain latent, as `encode` gives it.
+        """
+        x = x.to(self.device)
+        levels = [self.encode(gaussian_blur(x, s), chunk).cpu() for s in sigmas]
+        bands = [fine - coarse for fine, coarse in zip(levels, levels[1:])] + [levels[-1]]
+        rest = None if sigmas[0] == 0 else self.encode(x, chunk).cpu() - levels[0]
+        return bands, rest
+
+    @torch.no_grad()
+    def gaussians(self, frames: np.ndarray, sigmas: tuple[float, ...] = (0.0,),
+                  chunk: int = 8) -> list[StreamingGaussian]:
+        """Mean and covariance of each latent band of RGB uint8 frames (T, H, W, 3), encoded `chunk` at a time."""
+        accs = [StreamingGaussian(self.E.info.channels) for _ in sigmas]
+        for i in range(0, len(frames), chunk):
+            for acc, band in zip(accs, self.split(to_tensor(frames[i:i + chunk]), sigmas, chunk)[0]):
+                acc.add(band)
+        return accs
+
+    @torch.no_grad()
+    def transport(self, x: torch.Tensor, maps: list[GaussianOT], sigmas: tuple[float, ...], alpha: float,
+                  chunk: int = 8) -> torch.Tensor:
+        """Frames (T, 3, H, W) in [0, 1] -> stylised latents: every band moved by its own map, then summed."""
+        bands, z = self.split(x, sigmas, chunk)  # z: the detail finer than every band, kept as it is (or None)
+        for ot, band in zip(maps, bands):
+            moved = ot.apply(band, alpha)
+            z = moved if z is None else z + moved
+        return z
 
     @torch.no_grad()
     def stylize(self, frames: np.ndarray, style: np.ndarray, alpha: float = 0.6, colour: float | None = None,
-                eps: float = 1e-3, chunk: int = 8) -> StylizeResult:
-        """frames: (T, H, W, 3) uint8; style: (h, w, 3) uint8. colour=None uses alpha for the colour finish."""
+                eps: float = 1e-3, chunk: int = 8, bands: list[float] | None = None) -> StylizeResult:
+        """frames: (T, H, W, 3) uint8; style: (h, w, 3) uint8. colour=None uses alpha for the colour finish.
+
+        bands: blur sigmas in pixels (of the processed frames, and of the style image as given),
+        one transport map per band, see `split`. None (the default) is one band, the whole
+        latent: the single-map transfer, the same as bands=[0].
+        """
         colour = alpha if colour is None else colour
+        sigmas = band_sigmas(bands)
         frames = crop_to_multiple(frames, self.stride)
-        acc = self.gaussian(frames, chunk)                           # pass 1: content statistics
-        ot = ot_from_stats(*acc.result(), *self.style_stats(style), eps)
+        accs = self.gaussians(frames, sigmas, chunk)                           # pass 1: content statistics
+        stats_c = [g.result() for g in accs]
+        stats_s = [g.result() for g in self.gaussians(crop_to_multiple(style[None], self.stride), sigmas)]
+        maps = [ot_from_stats(*c, *s, eps) for c, s in zip(stats_c, stats_s)]
         out, state = [], None
-        for i in range(0, len(frames), chunk):                       # pass 2: transport and decode
-            z = ot.apply(self.encode(to_tensor(frames[i:i + chunk])).cpu(), alpha)
+        for i in range(0, len(frames), chunk):                                 # pass 2: transport and decode
+            z = self.transport(to_tensor(frames[i:i + chunk]), maps, sigmas, alpha, chunk)
             for t in range(z.shape[0]):
                 x, state = self.D.step(z[t:t + 1].to(self.device), state)
                 out.append(to_uint8(x.cpu())[0])
@@ -117,5 +155,10 @@ class STWM:
         if colour > 0:
             final = mkl_colour(decoded.astype(np.float32) / 255, style.astype(np.float32) / 255, beta=colour)
             final = (final * 255 + 0.5).astype(np.uint8)  # mkl_colour already clipped to [0, 1]
-        return StylizeResult(frames=final, decoded=decoded, alpha=alpha, colour=colour, w2_latent=ot.w2,
-                             info={"content_points": acc.n})
+        return StylizeResult(frames=final, decoded=decoded, alpha=alpha, colour=colour,
+                             w2_latent=math.hypot(*(ot.w2 for ot in maps)),
+                             info={"content_points": accs[0].n, "bands": list(sigmas),
+                                   "band_w2": [ot.w2 for ot in maps],
+                                   # mean variance per channel: how much each band carries, clip vs style
+                                   "band_variance_content": [float(S.diagonal().mean()) for _, S in stats_c],
+                                   "band_variance_style": [float(S.diagonal().mean()) for _, S in stats_s]})
