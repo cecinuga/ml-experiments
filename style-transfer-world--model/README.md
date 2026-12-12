@@ -36,14 +36,17 @@ cd style-transfer-world--model
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, the dashboard
 cp .env.example .env                         # optional: a Hugging Face token (Setup, below)
 
-uv run scripts/get_davis.py                  # 12 calm DAVIS clips -> data/videos
-uv run scripts/get_paintings.py              # 600 public-domain paintings -> data/paintings
+# training data, then a test set that training never sees (--exclude skips what data/train already has)
+uv run scripts/get_davis.py                  # 12 calm DAVIS clips -> data/train/videos
+uv run scripts/get_paintings.py              # 600 public-domain paintings -> data/train/paintings
+uv run scripts/get_davis.py --count 6 --out data/test/videos --exclude data/train/videos
+uv run scripts/get_paintings.py --count 12 --out data/test/paintings --exclude data/train/paintings
 
 uv run trainboard serve --logdir runs        # the dashboard, in a second terminal -> http://localhost:6006
 uv run scripts/train.py decoder              # the only training STWM needs (8 to 11 h on a 4-core CPU)
 
-uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg
-uv run scripts/evaluate.py                   # the gates, on held-out videos and styles
+uv run scripts/stylize.py --video data/test/videos/davis-paragliding.avi --style data/test/paintings/aic-25749.jpg
+uv run scripts/evaluate.py                   # the gates, on the test set
 ```
 
 Before downloading anything, `uv run scripts/train.py decoder --config configs/smoke.toml` runs the
@@ -81,19 +84,32 @@ the dashboard with PyTorch.
 
 ### Data: `get_davis.py`, `get_paintings.py`
 
+Data comes in three parts, and no clip or painting is in more than one of them:
+
+```
+data/train/videos, data/train/paintings   training (data.video_dirs, data.painting_dirs); train.py holds out
+                                          the last 2 videos and 10% of the paintings as validation, which
+                                          picks the best checkpoint
+data/test/videos,  data/test/paintings    test set (data.test_video_dirs, data.test_painting_dirs): only
+                                          evaluate.py reads it, so its scores are on unseen material
+```
+
 ```bash
-uv run scripts/get_davis.py                    # 12 calm DAVIS 2017 clips -> data/videos
+uv run scripts/get_davis.py                    # 12 calm DAVIS 2017 clips -> data/train/videos
 uv run scripts/get_davis.py --count 40         # 40 clips: the 12 calm ones first, then A to Z (90 in total)
+uv run scripts/get_paintings.py --count 600    # public-domain paintings -> data/train/paintings
+uv run scripts/get_davis.py --count 6 --out data/test/videos --exclude data/train/videos            # test set
+uv run scripts/get_paintings.py --count 12 --out data/test/paintings --exclude data/train/paintings
 uv run scripts/get_davis.py --list             # the names of all clips
-uv run scripts/get_paintings.py --count 600    # public-domain paintings -> data/paintings
 ```
 
 | `get_davis.py` | Default | What it does |
 |---|---|---|
 | `--sequences NAME ...` | the 12 calm clips | clips by name, as `--list` prints them |
 | `--count N` | | how many clips `--out` should hold; clips already there count, so a larger N only adds the difference |
+| `--exclude DIR ...` | | skip every clip already in these folders, e.g. `data/train/videos` when building the test set |
 | `--list` | | print the names of all clips and exit |
-| `--out DIR` | `data/videos` | where the clips go |
+| `--out DIR` | `data/train/videos` | where the clips go |
 | `--quality Q` | 95 | JPEG quality of each stored frame |
 | `--url URL` | the official 480p zip | where DAVIS comes from |
 | `--cache DIR` | `data/davis` | where the whole zip goes if the server does not do range requests |
@@ -102,19 +118,20 @@ DAVIS ships one zip of several hundred MB. The script reads it in place with HTT
 and fetches only the clips asked for, a few MB each; without range support it downloads the zip
 once into `--cache`. Clips are stored as MJPG `.avi`, one JPEG per frame: an mp4 codec's artefacts
 change from frame to frame, a flicker of their own that the evaluation would count. DAVIS is for
-research use. The config also reads `../world-diffusion-model/data/videos` if it exists.
+research use.
 
 | `get_paintings.py` | Default | What it does |
 |---|---|---|
 | `--count N` | 600 | how many paintings `--out` should hold (existing ones count) |
-| `--out DIR` | `data/paintings` | where they go, with `SOURCES.csv` (title, artist, id of every image) |
+| `--exclude DIR ...` | | skip every painting already in these folders, e.g. `data/train/paintings` when building the test set |
+| `--out DIR` | `data/train/paintings` | where they go, with `SOURCES.csv` (title, artist, id of every image) |
 | `--width PX` | 843 | image width; 843 is the size the museum caches, so it is the fastest |
 | `--delay S` | 1.0 | seconds between requests; the API asks for at least 1 |
 
 The design wants a few hundred to two thousand paintings: the decoder must learn to draw painted
 textures, and validation needs held-out styles. The script takes only works the Art Institute of
 Chicago's API marks public domain (CC0 images) and of type "Painting". Any folder of images works
-just as well: drop your own into `data/paintings`.
+just as well: drop your own into `data/train/paintings`.
 
 ### Training: `train.py`
 
@@ -147,7 +164,7 @@ it proves the plumbing and fills the dashboard, it learns nothing useful), `jepa
 ### Stylising: `stylize.py`
 
 ```bash
-uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg
+uv run scripts/stylize.py --video data/test/videos/davis-paragliding.avi --style data/test/paintings/aic-25749.jpg
 uv run scripts/stylize.py --video ... --style ... --alpha 0.8                  # stronger style
 uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1    # contact sheet of the knob
 uv run scripts/stylize.py --video ... --style ... --bands 0 2 8                # multi-band: one map per blur band
@@ -201,22 +218,26 @@ The same three scores are logged after each alpha, with a warning when flicker i
 ### Evaluating: `evaluate.py`
 
 ```bash
-uv run scripts/evaluate.py                       # 3 held-out videos x 3 held-out paintings of the training split
-uv run scripts/evaluate.py --videos data/videos/davis-bear.avi --styles data/paintings/a.jpg data/paintings/b.jpg
-uv run scripts/evaluate.py --bands 0 2 8         # the same gates with the multi-band transfer
+uv run scripts/evaluate.py                                   # test set: first 3 videos x first 3 paintings
+uv run scripts/evaluate.py --max-videos 0 --max-styles 0     # every test video with every test painting
+uv run scripts/evaluate.py --videos data/test/videos/davis-parkour.avi --styles data/test/paintings
+uv run scripts/evaluate.py --bands 0 2 8                     # the same gates with the multi-band transfer
 ```
 
 Every (video, style) pair is stylised and scored against the [gates](#5-gates-how-you-know-it-works):
 flicker, edges kept and, with two or more styles, the reference swap. The results go to the
 dashboard as a run tagged `evaluate`: one step per pair, the gates, and an image grid per video.
+If the test set is empty, it falls back to the validation split of the training data, and says so.
 
 | Option | Default | What it does |
 |---|---|---|
-| `--videos PATH ...`, `--styles PATH ...` | the held-out split | give both or neither |
+| `--videos PATH ...` | the test set, `data/test/videos` | video files or folders |
+| `--styles PATH ...` | the test set, `data/test/paintings` | style images or folders |
+| `--max-videos N`, `--max-styles N` | 3, 3 | use the first N; 0 = all |
 | `--frames N` | 48 | frames per video |
 | `--size PX` | 256 | short side of the evaluated frames |
 | `--ckpt PATH` | `checkpoints/decoder.pt` | decoder checkpoint |
-| `--config PATH`, `--set KEY=VALUE` | `configs/stwm.toml` | device, data split and dashboard folder come from the config |
+| `--config PATH`, `--set KEY=VALUE` | `configs/stwm.toml` | device, test set and dashboard folder come from the config |
 | `--alpha A` | `transfer.alpha` (0.6) | style strength |
 | `--bands SIGMA ...` | no split | multi-band transfer; run once with and once without to compare |
 | `--chunk N`, `--cache-mb MB` | 2, 1024 | as in `stylize.py` |

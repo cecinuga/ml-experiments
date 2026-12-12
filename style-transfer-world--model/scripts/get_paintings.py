@@ -1,7 +1,8 @@
-"""Download public-domain paintings from the Art Institute of Chicago's open API into data/paintings.
+"""Download public-domain paintings from the Art Institute of Chicago's open API into data/train/paintings.
 
   uv run scripts/get_paintings.py                 # 600 paintings, 843 px wide
   uv run scripts/get_paintings.py --count 1500    # paintings already there count: only the difference is fetched
+  uv run scripts/get_paintings.py --count 12 --out data/test/paintings --exclude data/train/paintings  # a test set
 
 Only works the API marks public domain (CC0 images) and of type "Painting"; SOURCES.csv in the
 output folder lists the title, artist and id of every image. Any folder of images works too.
@@ -38,11 +39,23 @@ def search(page: int, limit: int = 100) -> dict:
     return json.loads(get(API + "?" + urllib.parse.urlencode(q)))
 
 
+def ids_in(folder: Path) -> set[str]:
+    """Art Institute ids of the paintings in `folder`: its SOURCES.csv rows and its aic-<id>.jpg file names."""
+    ids = {p.stem.removeprefix("aic-") for p in folder.glob("aic-*.jpg")}
+    if (folder / "SOURCES.csv").exists():
+        with open(folder / "SOURCES.csv") as f:
+            ids |= {row["id"] for row in csv.DictReader(f)}
+    return ids
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--count", type=int, default=600, metavar="N",
                    help="how many paintings the output folder should hold (default: %(default)s)")
-    p.add_argument("--out", default="data/paintings", metavar="DIR", help="where they go (default: %(default)s)")
+    p.add_argument("--out", default="data/train/paintings", metavar="DIR", help="where they go (default: %(default)s)")
+    p.add_argument("--exclude", nargs="+", default=[], metavar="DIR",
+                   help="skip every painting already in these folders, e.g. --exclude data/train/paintings when "
+                        "building a test set, so the two never share a painting")
     p.add_argument("--width", type=int, default=843, metavar="PX",
                    help="image width; 843 is the size the museum caches, so it is the fastest (default: %(default)s)")
     p.add_argument("--delay", type=float, default=1.0, metavar="S",
@@ -58,6 +71,9 @@ def main() -> None:
             seen = {row["id"] for row in csv.DictReader(f)}
     new_file = not sources.exists()
     have = len(list(out.glob("aic-*.jpg")))
+    excluded = set().union(*(ids_in(Path(d)) for d in a.exclude))
+    if excluded:
+        print(f"skipping the {len(excluded)} paintings already in {', '.join(a.exclude)}")
     page = 1
     with open(sources, "a", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["id", "title", "artist", "file", "url"])
@@ -74,7 +90,7 @@ def main() -> None:
                     break
                 if not it.get("image_id") or not it.get("is_public_domain") or it.get("artwork_type_title") != "Painting":
                     continue
-                if str(it["id"]) in seen:
+                if str(it["id"]) in seen or str(it["id"]) in excluded:
                     continue
                 url = IIIF.format(image_id=it["image_id"], width=a.width)
                 dst = out / f"aic-{it['id']}.jpg"

@@ -1,8 +1,9 @@
-"""Check STWM against its gates on held-out videos and styles, and show the result in the dashboard.
+"""Check STWM against its gates on the test set, and show the result in the dashboard.
 
-  uv run scripts/evaluate.py                       # held-out videos and paintings of the training split
-  uv run scripts/evaluate.py --videos data/videos/davis-bear.avi --styles data/paintings/a.jpg data/paintings/b.jpg
-  uv run scripts/evaluate.py --bands 0 2 8         # the same gates with the multi-band transfer
+  uv run scripts/evaluate.py                                   # test set: first 3 videos x first 3 paintings
+  uv run scripts/evaluate.py --max-videos 0 --max-styles 0     # every test video with every test painting
+  uv run scripts/evaluate.py --videos data/test/videos/davis-parkour.avi --styles data/test/paintings
+  uv run scripts/evaluate.py --bands 0 2 8                     # the same gates with the multi-band transfer
 
 Every (video, style) pair is stylised and scored: flicker relative to the input (gate <= 1.3),
 edges kept (gate >= 0.5) and, with two or more styles, the reference swap (each output must be
@@ -18,19 +19,29 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stwm.config import load_config  # noqa: E402
-from stwm.data import read_image, read_video  # noqa: E402
+from stwm.data import IMAGE_EXTS, VIDEO_EXTS, list_files, read_image, read_video  # noqa: E402
 from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
 from stwm.pipeline import CACHE_MB, CHUNK, STWM, crop_to_multiple  # noqa: E402
 from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
 from stwm.transfer import band_sigmas  # noqa: E402
 
 
+def first(items: list, n: int) -> list:
+    """The first n items (all of them for n <= 0)."""
+    return items[:n] if n > 0 else items
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 
-    data = p.add_argument_group("data", "--videos and --styles together, or neither: 3 held-out videos x 3 paintings")
-    data.add_argument("--videos", nargs="*", default=None, metavar="PATH", help="videos to stylise")
-    data.add_argument("--styles", nargs="*", default=None, metavar="PATH", help="style images")
+    data = p.add_argument_group("data", "each defaults to the test set of the config (data/test/...), or to the "
+                                "validation split when it is empty")
+    data.add_argument("--videos", nargs="+", default=None, metavar="PATH", help="video files or folders")
+    data.add_argument("--styles", nargs="+", default=None, metavar="PATH", help="style images or folders")
+    data.add_argument("--max-videos", type=int, default=3, metavar="N",
+                      help="use the first N videos, 0 = all (default: %(default)s)")
+    data.add_argument("--max-styles", type=int, default=3, metavar="N",
+                      help="use the first N styles, 0 = all (default: %(default)s)")
     data.add_argument("--frames", type=int, default=48, metavar="N",
                       help="frames per video (default: %(default)s)")
     data.add_argument("--size", type=int, default=256, metavar="PX",
@@ -40,7 +51,7 @@ def main() -> None:
     model.add_argument("--ckpt", default="checkpoints/decoder.pt", metavar="PATH",
                        help="decoder checkpoint from `train.py decoder` (default: %(default)s)")
     model.add_argument("--config", default="configs/stwm.toml", metavar="PATH",
-                       help="config for the device, the data split and the dashboard folder (default: %(default)s)")
+                       help="config for the device, the test set and the dashboard folder (default: %(default)s)")
     model.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                        help="override a config value, e.g. --set run.device=cuda (repeatable)")
 
@@ -69,15 +80,32 @@ def main() -> None:
     from trainboard import Run
 
     model = STWM.from_checkpoint(a.ckpt, cfg.run.device)
-    if a.videos and a.styles:
-        videos = [(Path(v).stem, crop_to_multiple(np.stack(read_video(v, short=a.size, max_frames=a.frames)[0]), 8))
-                  for v in a.videos]
-        styles = [(Path(s).stem, read_image(s, short=cfg.transfer.style_size)) for s in a.styles]
+    vfiles = first(list_files(a.videos or cfg.data.test_video_dirs, VIDEO_EXTS), a.max_videos)
+    sfiles = first(list_files(a.styles or cfg.data.test_painting_dirs, IMAGE_EXTS), a.max_styles)
+    if a.videos and not vfiles:
+        sys.exit(f"no videos found in {a.videos}")
+    if a.styles and not sfiles:
+        sys.exit(f"no style images found in {a.styles}")
+    split = None if vfiles and sfiles else prepare_data(cfg)
+    if vfiles:
+        source_v = "given" if a.videos else "test set"
+        videos = [(f.stem, crop_to_multiple(np.stack(read_video(f, short=a.size, max_frames=a.frames)[0]), model.stride))
+                  for f in vfiles]
     else:
-        split = prepare_data(cfg)
-        videos = [(v.stem, crop_to_multiple(np.load(v, mmap_mode="r")[lo:min(hi, lo + a.frames)], 8))
-                  for v, lo, hi in split.val_videos[:3]]
-        styles = [(s.stem, np.load(s)) for s in split.val_paintings[:3]]
+        source_v = "validation split"
+        print(f"no test videos in {cfg.data.test_video_dirs}: using the validation videos of the training data")
+        videos = [(v.stem, crop_to_multiple(np.load(v, mmap_mode="r")[lo:min(hi, lo + a.frames)], model.stride))
+                  for v, lo, hi in first(split.val_videos, a.max_videos)]
+    if sfiles:
+        source_s = "given" if a.styles else "test set"
+        styles = [(f.stem, read_image(f, short=cfg.transfer.style_size)) for f in sfiles]
+    else:
+        source_s = "validation split"
+        print(f"no test paintings in {cfg.data.test_painting_dirs}: using the validation paintings of the training data")
+        styles = [(s.stem, np.load(s)) for s in first(split.val_paintings, a.max_styles)]
+    if not videos or not styles:
+        sys.exit("nothing to evaluate: no videos or no styles found")
+    print(f"evaluating {len(videos)} videos ({source_v}) x {len(styles)} styles ({source_s}) at alpha {alpha:g}")
 
     with Run(cfg.run.logdir, name=cfg.run.name or "evaluate-stwm", experiment=EXPERIMENT,
              config={**cfg.to_dict(), "eval": {"ckpt": a.ckpt, "alpha": alpha, "bands": a.bands,
