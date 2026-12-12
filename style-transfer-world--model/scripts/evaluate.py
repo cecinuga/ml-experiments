@@ -1,7 +1,8 @@
 """Check STWM against its gates and show the result in the dashboard.
 
-  uv run scripts/evaluate.py --videos data/videos/davis-bear.avi data/videos/davis-boat.avi \
-                             --styles data/paintings/a.jpg data/paintings/b.jpg
+  uv run scripts/evaluate.py                                   # the test set: data/test/videos x data/test/paintings
+  uv run scripts/evaluate.py --max-videos 0 --max-styles 0     # every test video with every test painting
+  uv run scripts/evaluate.py --videos data/test/videos/davis-parkour.avi --styles data/test/paintings
 
 For every (video, style) pair: stylise, then measure
   * flicker relative to the input (the contrast-normalised warp error from world-diffusion-model), gate <= 1.3;
@@ -9,7 +10,11 @@ For every (video, style) pair: stylise, then measure
   * reference swap: with two or more styles, each output must be closer (Lab sliced
     Wasserstein) to its own style than to every other style; otherwise the "style"
     is not coming from the reference at all.
-With no --videos / --styles it takes the held-out videos and paintings of the training split.
+--videos and --styles take files or folders. Without them it uses the test set
+(data.test_video_dirs, data.test_painting_dirs: material training never saw, built with
+get_davis.py / get_paintings.py --exclude data/train/...). If the test set is empty it
+falls back to the validation part of data/train, which training held out but used to
+pick the best checkpoint.
 """
 
 import argparse
@@ -21,16 +26,23 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stwm.config import load_config  # noqa: E402
-from stwm.data import read_image, read_video  # noqa: E402
+from stwm.data import IMAGE_EXTS, VIDEO_EXTS, list_files, read_image, read_video  # noqa: E402
 from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
 from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
 from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
 
 
+def first(items: list, n: int) -> list:
+    """The first n items (all of them for n <= 0)."""
+    return items[:n] if n > 0 else items
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--videos", nargs="*", default=None)
-    p.add_argument("--styles", nargs="*", default=None)
+    p.add_argument("--videos", nargs="+", default=None, help="video files or folders (default: the test set)")
+    p.add_argument("--styles", nargs="+", default=None, help="style images or folders (default: the test set)")
+    p.add_argument("--max-videos", type=int, default=3, help="use the first N videos (0 = all)")
+    p.add_argument("--max-styles", type=int, default=3, help="use the first N styles (0 = all)")
     p.add_argument("--ckpt", default="checkpoints/decoder.pt")
     p.add_argument("--config", default="configs/stwm.toml")
     p.add_argument("--set", dest="overrides", action="append", default=[])
@@ -44,20 +56,38 @@ def main() -> None:
     from trainboard import Run
 
     model = STWM.from_checkpoint(a.ckpt, cfg.run.device)
-    if a.videos and a.styles:
-        videos = [(Path(v).stem, crop_to_multiple(np.stack(read_video(v, short=a.size, max_frames=a.frames)[0]), 8))
-                  for v in a.videos]
-        styles = [(Path(s).stem, read_image(s, short=cfg.transfer.style_size)) for s in a.styles]
+    vfiles = first(list_files(a.videos or cfg.data.test_video_dirs, VIDEO_EXTS), a.max_videos)
+    sfiles = first(list_files(a.styles or cfg.data.test_painting_dirs, IMAGE_EXTS), a.max_styles)
+    if a.videos and not vfiles:
+        sys.exit(f"no videos found in {a.videos}")
+    if a.styles and not sfiles:
+        sys.exit(f"no style images found in {a.styles}")
+    split = None if vfiles and sfiles else prepare_data(cfg)
+    if vfiles:
+        source_v = "given" if a.videos else "test set"
+        videos = [(f.stem, crop_to_multiple(np.stack(read_video(f, short=a.size, max_frames=a.frames)[0]), model.stride))
+                  for f in vfiles]
     else:
-        split = prepare_data(cfg)
-        videos = [(v.stem, crop_to_multiple(np.load(v, mmap_mode="r")[lo:min(hi, lo + a.frames)], 8))
-                  for v, lo, hi in split.val_videos[:3]]
-        styles = [(s.stem, np.load(s)) for s in split.val_paintings[:3]]
+        source_v = "validation split"
+        print(f"no test videos in {cfg.data.test_video_dirs}: using the validation videos of the training data")
+        videos = [(v.stem, crop_to_multiple(np.load(v, mmap_mode="r")[lo:min(hi, lo + a.frames)], model.stride))
+                  for v, lo, hi in first(split.val_videos, a.max_videos)]
+    if sfiles:
+        source_s = "given" if a.styles else "test set"
+        styles = [(f.stem, read_image(f, short=cfg.transfer.style_size)) for f in sfiles]
+    else:
+        source_s = "validation split"
+        print(f"no test paintings in {cfg.data.test_painting_dirs}: using the validation paintings of the training data")
+        styles = [(s.stem, np.load(s)) for s in first(split.val_paintings, a.max_styles)]
+    if not videos or not styles:
+        sys.exit("nothing to evaluate: no videos or no styles found")
+    print(f"evaluating {len(videos)} videos ({source_v}) x {len(styles)} styles ({source_s}) at alpha {alpha:g}")
 
     with Run(cfg.run.logdir, name=cfg.run.name or "evaluate-stwm", experiment=EXPERIMENT,
              config={**cfg.to_dict(), "eval": {"ckpt": a.ckpt, "alpha": alpha, "videos": [v for v, _ in videos],
-                                               "styles": [s for s, _ in styles]}},
-             description="STWM on held-out videos and styles: flicker, edges, reference swap.",
+                                               "styles": [s for s, _ in styles], "video_source": source_v,
+                                               "style_source": source_s}},
+             description=f"STWM on {source_v} videos and {source_s} styles: flicker, edges, reference swap.",
              tags=["evaluate"]) as run:
         run.note("How to read this", "Each step is one (video, style) pair. The gates are the ones the design "
                  "sets for STWM. Flicker 1.0 means as steady as the input; above 1.3 is visible. A failed "

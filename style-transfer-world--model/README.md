@@ -31,10 +31,14 @@ cd style-transfer-world--model
 uv sync --extra dev                          # PyTorch (CPU wheels), timm, OpenCV, the dashboard
 cp .env.example .env                         # optional: your Hugging Face token in HF_TOKEN (stwm/hub.py)
 
-# data: a few DAVIS clips and a few hundred public-domain paintings
-uv run scripts/get_davis.py                  # 12 calm clips -> data/videos (skip if ../world-diffusion-model/data/videos exists)
+# training data: a few DAVIS clips and a few hundred public-domain paintings
+uv run scripts/get_davis.py                  # 12 calm clips -> data/train/videos
 uv run scripts/get_davis.py --count 40       # or more: the 12 calm clips first, then A to Z (90 in total)
-uv run scripts/get_paintings.py --count 600  # -> data/paintings (or drop your own images there)
+uv run scripts/get_paintings.py --count 600  # -> data/train/paintings (or drop your own images there)
+
+# test set: clips and paintings training never sees (--exclude skips everything already in data/train)
+uv run scripts/get_davis.py --count 6 --out data/test/videos --exclude data/train/videos
+uv run scripts/get_paintings.py --count 12 --out data/test/paintings --exclude data/train/paintings
 
 # the dashboard, in a second terminal (build the UI once: see ../training-dashboard/README.md)
 uv run trainboard serve --logdir runs        # -> http://localhost:6006
@@ -45,11 +49,11 @@ uv run trainboard serve --logdir runs        # -> http://localhost:6006
 uv run scripts/train.py decoder              # stop any time; resume with --resume checkpoints/decoder/<run>/last.pt
 
 # stylise, one knob
-uv run scripts/stylize.py --video data/videos/davis-bear.avi --style data/paintings/aic-27992.jpg --alpha 0.6
+uv run scripts/stylize.py --video data/test/videos/davis-paragliding.avi --style data/test/paintings/aic-25749.jpg --alpha 0.6
 uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1    # contact sheet of the knob
 
-# check the gates on held-out videos and styles (shows up in the dashboard too)
-uv run scripts/evaluate.py
+# check the gates on the test set, first 3 videos x first 3 paintings (shows up in the dashboard too)
+uv run scripts/evaluate.py                   # --max-videos 0 --max-styles 0: every pair
 
 uv run pytest                                # 22 tests, ~15 s, synthetic data only
 ```
@@ -219,6 +223,16 @@ stwm/
 Generated folders (git-ignored): `data/`, `cache/` (frames as arrays), `checkpoints/`
 (`checkpoints/decoder.pt` is always the best decoder so far), `runs/` (dashboard logs),
 `outputs/` (stylised videos).
+
+Data comes in three parts, and no clip or painting is in more than one of them:
+
+```
+data/train/videos, data/train/paintings   training (data.video_dirs, data.painting_dirs); train.py holds out
+                                          the last 2 videos and 10% of the paintings as validation, which
+                                          picks the best checkpoint
+data/test/videos,  data/test/paintings    test set (data.test_video_dirs, data.test_painting_dirs): only
+                                          evaluate.py reads it, so its scores are on unseen material
+```
 
 ## References
 

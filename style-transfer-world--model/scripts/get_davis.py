@@ -1,13 +1,15 @@
-"""Download a few DAVIS 2017 clips into data/videos. Standalone: needs only numpy and OpenCV.
+"""Download a few DAVIS 2017 clips into data/train/videos. Standalone: needs only numpy and OpenCV.
 
-  python scripts/get_davis.py                                  # 12 calm clips -> data/videos
+  python scripts/get_davis.py                                  # 12 calm clips -> data/train/videos
   python scripts/get_davis.py --count 30                       # 30 clips: the 12 calm ones, then A to Z
-  python scripts/get_davis.py --sequences bear boat --out data/eval/videos
+  python scripts/get_davis.py --count 6 --out data/test/videos --exclude data/train/videos   # a test set
   python scripts/get_davis.py --list                           # names of all 90 clips
 
 --count N makes sure the output folder holds N DAVIS clips, like get_paintings.py:
 clips already there count, so running it again with a larger N only adds the
 difference. It takes the 12 calm clips first, then the others in alphabetical order.
+--exclude skips every clip already in the given folders, so a test set never shares a
+clip with the training set.
 
 DAVIS 2017 (Pont-Tuset et al., davischallenge.org) ships each clip as a folder
 of 480p JPEG frames, all inside one zip of several hundred MB. A zip keeps its
@@ -168,7 +170,9 @@ def main() -> None:
     which.add_argument("--sequences", nargs="+", default=None, help="DAVIS clip names (default: 12 calm ones)")
     which.add_argument("--count", type=int, default=None,
                        help="how many clips the output folder should hold (the 12 calm ones first, then A to Z)")
-    p.add_argument("--out", default="data/videos")
+    p.add_argument("--out", default="data/train/videos")
+    p.add_argument("--exclude", nargs="+", default=[], metavar="DIR",
+                   help="skip clips already in these folders (e.g. data/train/videos when building a test set)")
     p.add_argument("--url", default=URL)
     p.add_argument("--cache", default="data/davis", help="where the whole zip goes if ranges don't work")
     p.add_argument("--quality", type=int, default=95, help="JPEG quality of each stored frame")
@@ -181,19 +185,25 @@ def main() -> None:
         print(" ".join(sorted(seqs)))
         return
     out = Path(args.out)
+    excluded = {s for s in seqs if any((Path(d) / f"davis-{s}.avi").exists() for d in args.exclude)}
     if args.count is not None:
         if args.count < 1:
             sys.exit("--count must be at least 1")
         have = {s for s in seqs if (out / f"davis-{s}.avi").exists()}
-        names = pick_by_count(list(seqs), have, args.count)
-        if args.count > len(seqs):
-            print(f"this zip has {len(seqs)} clips: fetching all of them, not {args.count}")
-        print(f"{len(have)} DAVIS clips already in {out}, {len(names)} to fetch")
+        names = pick_by_count([s for s in seqs if s not in excluded], have, args.count)
+        if args.count > len(seqs) - len(excluded):
+            print(f"this zip has {len(seqs) - len(excluded)} clips left after --exclude: fetching all of them, "
+                  f"not {args.count}")
+        print(f"{len(have)} DAVIS clips already in {out}, {len(names)} to fetch"
+              + (f" ({len(excluded)} excluded: already in {', '.join(args.exclude)})" if excluded else ""))
     else:
         names = args.sequences or DEFAULT
         unknown = [s for s in names if s not in seqs]
         if unknown:
             sys.exit(f"not in this zip: {', '.join(unknown)}. Run with --list to see the names.")
+        clash = [s for s in names if s in excluded]
+        if clash:
+            sys.exit(f"already in {', '.join(args.exclude)} (--exclude): {', '.join(clash)}")
 
     out.mkdir(parents=True, exist_ok=True)
     for name in names:
