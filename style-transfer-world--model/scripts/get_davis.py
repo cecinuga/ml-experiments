@@ -1,27 +1,11 @@
-"""Download a few DAVIS 2017 clips into data/train/videos. Standalone: needs only numpy and OpenCV.
+"""Download DAVIS 2017 clips into data/train/videos as MJPG .avi. Standalone: needs only numpy and OpenCV.
 
   python scripts/get_davis.py                                  # 12 calm clips -> data/train/videos
   python scripts/get_davis.py --count 30                       # 30 clips: the 12 calm ones, then A to Z
   python scripts/get_davis.py --count 6 --out data/test/videos --exclude data/train/videos   # a test set
   python scripts/get_davis.py --list                           # names of all 90 clips
 
---count N makes sure the output folder holds N DAVIS clips, like get_paintings.py:
-clips already there count, so running it again with a larger N only adds the
-difference. It takes the 12 calm clips first, then the others in alphabetical order.
---exclude skips every clip already in the given folders, so a test set never shares a
-clip with the training set.
-
-DAVIS 2017 (Pont-Tuset et al., davischallenge.org) ships each clip as a folder
-of 480p JPEG frames, all inside one zip of several hundred MB. A zip keeps its
-table of contents at the very end, so this script reads that table with HTTP
-range requests and then fetches only the bytes of the clips you ask for, a few
-MB each. If the server won't do range requests, it downloads the whole zip once
-into data/davis/ and reuses it next time.
-
-The output is MJPG .avi, not mp4, on purpose: MJPG stores every frame as its own
-JPEG. An mp4 codec predicts each frame from its neighbours, and its compression
-artifacts change from frame to frame, which is a flicker of its own, and flicker
-is what check_targets measures. DAVIS is for research use; see its site for terms.
+DAVIS (Pont-Tuset et al., davischallenge.org) is for research use; see its site for terms.
 """
 
 import argparse
@@ -109,7 +93,12 @@ class RemoteZip(io.RawIOBase):
 
 def open_zip(url: str, cache: Path) -> tuple[zipfile.ZipFile, RemoteZip | None]:
     """The zip read in place with Range requests or, if the server cannot do ranges, downloaded once into
-    `cache`. Returns the zip and the remote reader (None when the zip is local)."""
+    `cache`. Returns the zip and the remote reader (None when the zip is local).
+
+    DAVIS ships every clip as a folder of JPEG frames inside one zip of several hundred MB. A zip keeps
+    its table of contents at the very end, so reading it in place costs that table plus the bytes of
+    the clips actually asked for, a few MB each.
+    """
     local = cache / url.rsplit("/", 1)[-1]
     if not local.exists():
         try:
@@ -143,7 +132,12 @@ def frames_by_sequence(zf: zipfile.ZipFile) -> dict[str, list[zipfile.ZipInfo]]:
 
 
 def write_clip(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], path: Path, fps: float, quality: int) -> int:
-    """Write the frames to an MJPG .avi at this JPEG quality; returns the number of frames."""
+    """Write the frames to an MJPG .avi at this JPEG quality; returns the number of frames.
+
+    MJPG, not mp4, on purpose: MJPG stores every frame as its own JPEG, while an mp4 codec predicts each
+    frame from its neighbours, and its compression artefacts change from frame to frame. That is a
+    flicker of its own, and flicker is what the evaluation measures.
+    """
     writer = None
     for info in infos:
         img = cv2.imdecode(np.frombuffer(zf.read(info), np.uint8), cv2.IMREAD_COLOR)
@@ -166,17 +160,25 @@ def pick_by_count(available: list[str], have: set[str], count: int) -> list[str]
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    which = p.add_mutually_exclusive_group()
-    which.add_argument("--sequences", nargs="+", default=None, help="DAVIS clip names (default: 12 calm ones)")
-    which.add_argument("--count", type=int, default=None,
-                       help="how many clips the output folder should hold (the 12 calm ones first, then A to Z)")
-    p.add_argument("--out", default="data/train/videos")
-    p.add_argument("--exclude", nargs="+", default=[], metavar="DIR",
-                   help="skip clips already in these folders (e.g. data/train/videos when building a test set)")
-    p.add_argument("--url", default=URL)
-    p.add_argument("--cache", default="data/davis", help="where the whole zip goes if ranges don't work")
-    p.add_argument("--quality", type=int, default=95, help="JPEG quality of each stored frame")
-    p.add_argument("--list", action="store_true", help="print the available clip names and exit")
+    clips = p.add_argument_group("which clips", "--sequences or --count, not both (default: the 12 calm clips)")
+    which = clips.add_mutually_exclusive_group()
+    which.add_argument("--sequences", nargs="+", default=None, metavar="NAME",
+                       help="DAVIS clip names, as --list prints them")
+    which.add_argument("--count", type=int, default=None, metavar="N",
+                       help="how many clips the output folder should hold: clips already there count, so a larger N "
+                            "only adds the difference; the 12 calm clips come first, then the rest from A to Z")
+    clips.add_argument("--exclude", nargs="+", default=[], metavar="DIR",
+                       help="skip every clip already in these folders, e.g. --exclude data/train/videos when "
+                            "building a test set, so the two never share a clip")
+    clips.add_argument("--list", action="store_true", help="print the names of all clips and exit")
+    out = p.add_argument_group("output and source")
+    out.add_argument("--out", default="data/train/videos", metavar="DIR",
+                     help="where the clips go (default: %(default)s)")
+    out.add_argument("--quality", type=int, default=95, metavar="Q",
+                     help="JPEG quality of each stored frame (default: %(default)s)")
+    out.add_argument("--url", default=URL, help="the DAVIS 2017 480p zip (default: the official one)")
+    out.add_argument("--cache", default="data/davis", metavar="DIR",
+                     help="where the whole zip goes if the server does not do range requests (default: %(default)s)")
     args = p.parse_args()
 
     zf, remote = open_zip(args.url, Path(args.cache))

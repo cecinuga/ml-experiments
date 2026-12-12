@@ -7,21 +7,6 @@
   uv run scripts/stylize.py --video ... --style ... --sweep 0 0.25 0.5 0.75 1
   uv run scripts/stylize.py --video ... --style ... --bands 0 2 8        # multi-band: one map per blur band
   uv run scripts/stylize.py --video ... --style ... --log-level DEBUG    # more detail (timings, sizes, settings)
-
-Writes, in --out: the stylised clip (MJPG .avi, no codec flicker), a side-by-side
-(input | output) clip, a contact sheet PNG, and logs the scores: flicker relative to
-the input (gate 1.3), how much of the colour distance to the style was closed, and how
-well edges were kept.
-
---bands splits the latent into frequency bands before the transfer: each number is a
-blur sigma in pixels, and each gives one band, the detail between that blur and the next
-(the last one: everything coarser). Each band gets its own transport map and the moved
-bands are summed before the decoder. Start the list with 0 to stylise the finest detail
-too; otherwise the detail finer than the first sigma is kept from the input. Without
---bands (or with --bands 0) the whole latent is one band: the plain single-map transfer.
-
-The encoder's weights come from the local Hugging Face cache, or are downloaded once
-with HF_TOKEN from .env (stwm/hub.py).
 """
 
 import argparse
@@ -60,30 +45,63 @@ def mib(path: Path) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--video", required=True)
-    p.add_argument("--style", required=True)
-    p.add_argument("--ckpt", default="checkpoints/decoder.pt", help="decoder checkpoint from `train.py decoder`")
-    k = p.add_mutually_exclusive_group()
-    k.add_argument("--alpha", type=float, default=0.6, help="position on the transport path (0 = input, 1 = style)")
-    k.add_argument("--lam", type=float, help="trade-off weight lambda of L_v + lambda L_s; alpha = lam / (1 + lam)")
-    k.add_argument("--rho", type=float, help="share of the (squared) style distance to close; alpha = 1 - sqrt(1 - rho)")
-    k.add_argument("--sweep", type=float, nargs="+", help="several alphas, one output each")
-    p.add_argument("--colour", type=float, default=None, help="Lab colour-finish blend (default: same as alpha)")
-    p.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
-                   help="multi-band transfer: blur sigmas in pixels, one band (and one transport map) each, "
-                        "e.g. 0 2 8; start with 0 to stylise the finest detail too (default: one band, no split)")
-    p.add_argument("--eps", type=float, default=1e-3)
-    p.add_argument("--chunk", type=int, default=CHUNK,
-                   help="frames per encoder batch (more = more memory, rarely faster on a CPU)")
-    p.add_argument("--cache-mb", type=float, default=CACHE_MB, help="keep the latents (float16) and encode once when "
-                   "they need at most this many MB; 0 = always encode twice")
-    p.add_argument("--size", type=int, default=480, help="short side of the processed video")
-    p.add_argument("--style-size", type=int, default=256, help="short side of the style image when encoded")
-    p.add_argument("--max-frames", type=int, default=240)
-    p.add_argument("--out", default="outputs")
-    p.add_argument("--device", default="cpu")
-    p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-                   help="DEBUG adds settings, per-step timings and file sizes")
+
+    io = p.add_argument_group("input and output")
+    io.add_argument("--video", required=True, metavar="PATH", help="the video to stylise (any format OpenCV reads)")
+    io.add_argument("--style", required=True, metavar="PATH", help="the style image")
+    io.add_argument("--ckpt", default="checkpoints/decoder.pt", metavar="PATH",
+                    help="decoder checkpoint from `train.py decoder` (default: %(default)s)")
+    io.add_argument("--out", default="outputs", metavar="DIR",
+                    help="folder for the stylised clip, the side-by-side clip, the contact sheet and the scores "
+                         "(default: %(default)s)")
+    io.add_argument("--size", type=int, default=480, metavar="PX",
+                    help="short side of the processed video, in pixels (default: %(default)s)")
+    io.add_argument("--style-size", type=int, default=256, metavar="PX",
+                    help="short side of the style image when it is encoded, in pixels (default: %(default)s)")
+    io.add_argument("--max-frames", type=int, default=240, metavar="N",
+                    help="stylise at most the first N frames (default: %(default)s)")
+
+    strength = p.add_argument_group("style strength", "--alpha, --lam, --rho and --sweep set the same knob: "
+                                    "give at most one")
+    k = strength.add_mutually_exclusive_group()
+    k.add_argument("--alpha", type=float, default=0.6, metavar="A",
+                   help="position on the transport path: 0 = the input, 1 = the style's statistics "
+                        "(default: %(default)s)")
+    k.add_argument("--lam", type=float, metavar="L",
+                   help="trade-off weight lambda of L_v + lambda L_s; alpha = lam / (1 + lam)")
+    k.add_argument("--rho", type=float, metavar="R",
+                   help="share of the (squared) style distance to close; alpha = 1 - sqrt(1 - rho)")
+    k.add_argument("--sweep", type=float, nargs="+", metavar="A",
+                   help="several alphas, one output each, all on one contact sheet")
+    strength.add_argument("--colour", type=float, default=None, metavar="B",
+                          help="strength of the Lab colour finish, 0 to 1 (default: the same as alpha)")
+
+    tr = p.add_argument_group("transfer")
+    tr.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
+                    help="multi-band transfer. Each SIGMA is a blur in pixels and makes one band: the detail "
+                         "between that blur and the next one (the last band holds everything coarser). Each band "
+                         "gets its own transport map, and the moved bands are summed before the decoder. Start "
+                         "with 0 to stylise the finest detail too; without 0, the detail finer than the first "
+                         "SIGMA is kept from the input. Every SIGMA costs one more encoder pass per frame. "
+                         "Example: --bands 0 2 8 (default: no split, one map for the whole latent, the same as "
+                         "--bands 0)")
+    tr.add_argument("--eps", type=float, default=1e-3, metavar="E",
+                    help="added to the diagonal of every covariance before the map is fitted, so that "
+                         "near-zero directions are not amplified (default: %(default)s)")
+
+    perf = p.add_argument_group("speed and memory")
+    perf.add_argument("--device", default="cpu", help="torch device: cpu, cuda, mps (default: %(default)s)")
+    perf.add_argument("--chunk", type=int, default=CHUNK, metavar="N",
+                      help="frames per encoder batch; more = more memory, rarely faster on a CPU "
+                           "(default: %(default)s)")
+    perf.add_argument("--cache-mb", type=float, default=CACHE_MB, metavar="MB",
+                      help="keep the latents (float16) and encode once when they need at most this many MB; "
+                           "0 = always encode twice (default: %(default)g)")
+
+    lg = p.add_argument_group("logging")
+    lg.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+                    help="DEBUG adds the settings, per-step timings, file sizes and per-band numbers "
+                         "(default: %(default)s)")
     a = p.parse_args()
     try:
         sigmas = band_sigmas(a.bands)

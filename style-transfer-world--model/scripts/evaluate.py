@@ -1,18 +1,13 @@
-"""Check STWM against its gates and show the result in the dashboard.
+"""Check STWM against its gates on the test set, and show the result in the dashboard.
 
-  uv run scripts/evaluate.py                                   # the test set: data/test/videos x data/test/paintings
+  uv run scripts/evaluate.py                                   # test set: first 3 videos x first 3 paintings
   uv run scripts/evaluate.py --max-videos 0 --max-styles 0     # every test video with every test painting
   uv run scripts/evaluate.py --videos data/test/videos/davis-parkour.avi --styles data/test/paintings
+  uv run scripts/evaluate.py --bands 0 2 8                     # the same gates with the multi-band transfer
 
-For every (video, style) pair: stylise, then measure
-  * flicker relative to the input (the contrast-normalised warp error from world-diffusion-model), gate <= 1.3;
-  * edges kept (edge-map correlation with the input), gate >= 0.5;
-  * reference swap: with two or more styles, each output must be closer (Lab sliced
-    Wasserstein) to its own style than to every other style; otherwise the "style"
-    is not coming from the reference at all.
-With no --videos / --styles it takes the held-out videos and paintings of the training split.
---bands 0 2 8 runs the multi-band transfer (see stylize.py); run once with and once without
-to compare the two on the same gates.
+Every (video, style) pair is stylised and scored: flicker relative to the input (gate <= 1.3),
+edges kept (gate >= 0.5) and, with two or more styles, the reference swap (each output must be
+closest to its own style). The README's Gates section explains each one.
 """
 
 import argparse
@@ -38,22 +33,42 @@ def first(items: list, n: int) -> list:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--videos", nargs="+", default=None, help="video files or folders (default: the test set)")
-    p.add_argument("--styles", nargs="+", default=None, help="style images or folders (default: the test set)")
-    p.add_argument("--max-videos", type=int, default=3, help="use the first N videos (0 = all)")
-    p.add_argument("--max-styles", type=int, default=3, help="use the first N styles (0 = all)")
-    p.add_argument("--ckpt", default="checkpoints/decoder.pt")
-    p.add_argument("--config", default="configs/stwm.toml")
-    p.add_argument("--set", dest="overrides", action="append", default=[])
-    p.add_argument("--alpha", type=float, default=None, help="default: transfer.alpha of the config")
-    p.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
-                   help="multi-band transfer, as in stylize.py: blur sigmas in pixels, one band each")
-    p.add_argument("--frames", type=int, default=48)
-    p.add_argument("--chunk", type=int, default=CHUNK,
-                   help="frames per encoder batch (more = more memory, rarely faster on a CPU)")
-    p.add_argument("--cache-mb", type=float, default=CACHE_MB, help="keep the latents (float16) and encode once when "
-                   "they need at most this many MB; 0 = always encode twice")
-    p.add_argument("--size", type=int, default=256, help="short side of the evaluated frames")
+
+    data = p.add_argument_group("data", "each defaults to the test set of the config (data/test/...), or to the "
+                                "validation split when it is empty")
+    data.add_argument("--videos", nargs="+", default=None, metavar="PATH", help="video files or folders")
+    data.add_argument("--styles", nargs="+", default=None, metavar="PATH", help="style images or folders")
+    data.add_argument("--max-videos", type=int, default=3, metavar="N",
+                      help="use the first N videos, 0 = all (default: %(default)s)")
+    data.add_argument("--max-styles", type=int, default=3, metavar="N",
+                      help="use the first N styles, 0 = all (default: %(default)s)")
+    data.add_argument("--frames", type=int, default=48, metavar="N",
+                      help="frames per video (default: %(default)s)")
+    data.add_argument("--size", type=int, default=256, metavar="PX",
+                      help="short side of the evaluated frames, in pixels (default: %(default)s)")
+
+    model = p.add_argument_group("model and config")
+    model.add_argument("--ckpt", default="checkpoints/decoder.pt", metavar="PATH",
+                       help="decoder checkpoint from `train.py decoder` (default: %(default)s)")
+    model.add_argument("--config", default="configs/stwm.toml", metavar="PATH",
+                       help="config for the device, the test set and the dashboard folder (default: %(default)s)")
+    model.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+                       help="override a config value, e.g. --set run.device=cuda (repeatable)")
+
+    tr = p.add_argument_group("transfer")
+    tr.add_argument("--alpha", type=float, default=None, metavar="A",
+                    help="style strength, as in stylize.py (default: transfer.alpha of the config)")
+    tr.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
+                    help="multi-band transfer, as in stylize.py: blur sigmas in pixels, one band each. Run once "
+                         "with it and once without to compare the two on the same gates (default: no split)")
+
+    perf = p.add_argument_group("speed and memory")
+    perf.add_argument("--chunk", type=int, default=CHUNK, metavar="N",
+                      help="frames per encoder batch; more = more memory, rarely faster on a CPU "
+                           "(default: %(default)s)")
+    perf.add_argument("--cache-mb", type=float, default=CACHE_MB, metavar="MB",
+                      help="keep the latents (float16) and encode once when they need at most this many MB; "
+                           "0 = always encode twice (default: %(default)g)")
     a = p.parse_args()
     try:
         band_sigmas(a.bands)

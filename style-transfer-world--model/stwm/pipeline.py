@@ -5,7 +5,7 @@
 
 Two passes over the video: the first accumulates the content latents' mean and
 covariance, the second transports and decodes frame by frame. When the clip's latents fit
-in `cache_mb` (float16, about 2.4 MB per 480p frame and band) the first pass keeps them and
+in `cache_mb` (float16, about 2.3 MB per 480p frame and band) the first pass keeps them and
 the second does not encode again; a longer clip is encoded twice instead, so it never has to
 sit in memory as latents.
 

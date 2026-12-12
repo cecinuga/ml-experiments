@@ -1,6 +1,6 @@
 """STWM's transfer step: style transfer as closed-form optimal transport in latent space. Zero weights.
 
-The theory in four lines (details in the README):
+The theory in short (details in the README):
 
 * Model the clip's content latents as a Gaussian N(mu_c, S_c) and the style
   image's latents as N(mu_s, S_s), both clip-level (all frames pooled).

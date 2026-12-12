@@ -6,7 +6,8 @@
     jepa      fallback S1: train E + P_dyn from scratch as a JEPA with SIGReg,
               only if the frozen open-weight encoder fails the decoder's gates.
 
-Every stage writes checkpoints/<stage>/<run id>/{last,best}.pt and can resume from last.pt.
+Every stage writes checkpoints/<stage>/<run id>/last.pt and can resume from it; the decoder stage
+also keeps best.pt, copied to checkpoints/decoder.pt (the other scripts' default checkpoint).
 """
 
 from __future__ import annotations
