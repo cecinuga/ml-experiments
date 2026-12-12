@@ -10,6 +10,8 @@ For every (video, style) pair: stylise, then measure
     Wasserstein) to its own style than to every other style; otherwise the "style"
     is not coming from the reference at all.
 With no --videos / --styles it takes the held-out videos and paintings of the training split.
+--bands 0 2 8 runs the multi-band transfer (see stylize.py); run once with and once without
+to compare the two on the same gates.
 """
 
 import argparse
@@ -25,6 +27,7 @@ from stwm.data import read_image, read_video  # noqa: E402
 from stwm.metrics import lab_cloud, sliced_w2, transfer_scores  # noqa: E402
 from stwm.pipeline import STWM, crop_to_multiple  # noqa: E402
 from stwm.train import EXPERIMENT, grid_image, prepare_data  # noqa: E402
+from stwm.transfer import band_sigmas  # noqa: E402
 
 
 def main() -> None:
@@ -35,9 +38,15 @@ def main() -> None:
     p.add_argument("--config", default="configs/stwm.toml")
     p.add_argument("--set", dest="overrides", action="append", default=[])
     p.add_argument("--alpha", type=float, default=None, help="default: transfer.alpha of the config")
+    p.add_argument("--bands", type=float, nargs="+", default=None, metavar="SIGMA",
+                   help="multi-band transfer, as in stylize.py: blur sigmas in pixels, one band each")
     p.add_argument("--frames", type=int, default=48)
     p.add_argument("--size", type=int, default=256, help="short side of the evaluated frames")
     a = p.parse_args()
+    try:
+        band_sigmas(a.bands)
+    except ValueError as e:
+        p.error(str(e))
     cfg = load_config(a.config, a.overrides)
     alpha = cfg.transfer.alpha if a.alpha is None else a.alpha
 
@@ -55,8 +64,8 @@ def main() -> None:
         styles = [(s.stem, np.load(s)) for s in split.val_paintings[:3]]
 
     with Run(cfg.run.logdir, name=cfg.run.name or "evaluate-stwm", experiment=EXPERIMENT,
-             config={**cfg.to_dict(), "eval": {"ckpt": a.ckpt, "alpha": alpha, "videos": [v for v, _ in videos],
-                                               "styles": [s for s, _ in styles]}},
+             config={**cfg.to_dict(), "eval": {"ckpt": a.ckpt, "alpha": alpha, "bands": a.bands,
+                                               "videos": [v for v, _ in videos], "styles": [s for s, _ in styles]}},
              description="STWM on held-out videos and styles: flicker, edges, reference swap.",
              tags=["evaluate"]) as run:
         run.note("How to read this", "Each step is one (video, style) pair. The gates are the ones the design "
@@ -76,7 +85,7 @@ def main() -> None:
             every = max(1, len(src) // 4)
             rows = [list(src[::every][:4])]
             for si, (sname, style) in enumerate(styles):
-                res = model.stylize(src, style, alpha=alpha)
+                res = model.stylize(src, style, alpha=alpha, bands=a.bands)
                 outs[vi, si] = res.frames
                 f, e, closed = transfer_scores(res.frames, src, style)
                 flick.append(f)
@@ -85,8 +94,10 @@ def main() -> None:
                         step=vi * len(styles) + si)
                 run.event(f"{vname} x {sname}: flicker {f:.3f}, edges {e:.2f}, colour closed {closed:.2f}")
                 rows.append(list(res.frames[::every][:4]))
+            bands = f", bands {' '.join(f'{x:g}' for x in a.bands)}" if a.bands else ""
             run.log_image(f"{vname}", grid_image(rows), step=vi,
-                          caption=f"Row 1: input. Then one row per style ({', '.join(s for s, _ in styles)}), alpha {alpha:g}.")
+                          caption=f"Row 1: input. Then one row per style ({', '.join(s for s, _ in styles)}), "
+                                  f"alpha {alpha:g}{bands}.")
 
         worst_f = max(flick)
         run.set_gate("Flicker at most 1.3", "pass" if worst_f <= 1.3 else "fail", value=round(worst_f, 3),
